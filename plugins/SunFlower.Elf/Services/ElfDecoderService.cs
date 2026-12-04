@@ -11,7 +11,8 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
-using Sunflower.Dasm.Intel.Core;
+using Sunflower.Dasm;
+using Sunflower.Dasm.Managed;
 using SunFlower.Elf.Headers;
 using SunFlower.Elf.Models;
 
@@ -21,7 +22,7 @@ internal sealed record DecodedSection(
     int Number,
     ElfSection Section,
     byte[] Bytes,
-    IReadOnlyList<DecodedInstruction>? Instructions,
+    IReadOnlyList<ManagedInstructionDescriptor>? Instructions,
     SortedSet<int>? EntryPoints,
     string? Error = null);
 
@@ -34,8 +35,8 @@ public sealed class ElfDecoderService
     private const int Dynamic = 11;
 
     // Standard ELF dynamic tags
-    private const long Init           = 12;
-    private const long Fini           = 13;
+    private const long Init          = 12;
+    private const long Fini          = 13;
     private const long InitArray     = 25;
     private const long FiniArray     = 26;
     private const long PreinitArray  = 32;
@@ -58,8 +59,20 @@ public sealed class ElfDecoderService
     private readonly Dictionary<(int section, int off), string> _localLabelAt = [];
     private readonly Dictionary<ulong, string> _gotToImport = [];
     private readonly Dictionary<ulong, string> _symbolByVa = [];
-    
+
+    public readonly IsaType TargetArchitecture;
     private readonly List<string> _results = [];
+    
+    public sealed record AnalysedOperand(string Text);
+
+    public sealed record AnalysedInstruction(
+        ulong VirtualAddress,
+        ManagedInstructionDescriptor Instr,
+        string? Label,
+        IReadOnlyList<AnalysedOperand> Operands
+    );
+    
+    private readonly Dictionary<ulong, string> _labelByVa = [];
 
     public bool DumpStrings { get; set; } = true;
     public int MinStringLength { get; set; } = 4;
@@ -71,10 +84,241 @@ public sealed class ElfDecoderService
         _info = dump.ImageDetails;
         _is64Bit = dump.Is64Bit;
 
+        TargetArchitecture = dump.ImageDetails.Machine switch
+        {
+            ElfMachine.I386 => IsaType.I386Protected,
+            ElfMachine.I686 => IsaType.I686Protected,
+            ElfMachine.X8664 => IsaType.Amd64,
+            ElfMachine.Arm => dump.ImageDetails.Is64Bit ? IsaType.Aarch64 : IsaType.Aarch32,
+            _ => throw new NotSupportedException($"Target Architecture ({dump.ImageDetails.Machine}) isn't supported by Sunflower Disassembler backend")
+        };
+        
         BuildSymbolMap();
         BuildImportMap();
     }
 
+    private void CollectSectionAnalysed(
+        ElfSection section,
+        int sectionNumber,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
+        List<AnalysedInstruction> output)
+    {
+        var sectionVaBase = section.Address;
+
+        // Pass 1: register labels so cross-references see each other
+        foreach (var instr in instructions)
+        {
+            var va = sectionVaBase + (ulong)instr.Offset;
+            var label = ResolveLabel(sectionNumber, instr.Offset);
+            if (label is not null)
+                _labelByVa[va] = label;
+        }
+
+        // Pass 2: produce AnalysedInstruction with pre-resolved indirect targets
+        foreach (var instr in instructions)
+        {
+            var va = sectionVaBase + (ulong)instr.Offset;
+            var label = ResolveLabel(sectionNumber, instr.Offset);
+
+            var operands = new List<AnalysedOperand>(instr.Operands.Length);
+            foreach (var op in instr.Operands)
+                operands.Add(new AnalysedOperand(FormatOperand(sectionNumber, section, instr, op)));
+
+            var resolved = PreResolveIndirectTargets(section, instr);
+            output.Add(new AnalysedInstruction(va, resolved, label, operands));
+        }
+    }
+
+    /// <summary>
+    /// Replaces <see cref="ManagedMemoryTarget"/> with <see cref="ManagedDirectTarget"/>
+    /// when the memory reference can be resolved to an in-section VA. Enables
+    /// FlowGraphBuilder to follow RIP-relative PLT/GOT jumps without an ad-hoc
+    /// resolver. Unresolvable targets (register-indirect, off-image) are kept as-is.
+    /// </summary>
+    private static ManagedInstructionDescriptor PreResolveIndirectTargets(
+        ElfSection section, ManagedInstructionDescriptor instr)
+    {
+        if (instr.Targets.Length == 0) return instr;
+        if (instr.Flow is not (ManagedFlowControl.Branch or ManagedFlowControl.Call
+                               or ManagedFlowControl.Conditional))
+            return instr;
+
+        var newTargets = new List<ManagedTargetReference>(instr.Targets.Length);
+        var changed = false;
+
+        foreach (var t in instr.Targets)
+        {
+            if (t is ManagedMemoryTarget mt
+                && ResolveMemoryVa(section, instr, mt.Memory.RawText) is { } va
+                && va >= section.Address
+                && va - section.Address <= int.MaxValue)
+            {
+                newTargets.Add(new ManagedDirectTarget(va - section.Address));
+                changed = true;
+            }
+            else
+            {
+                newTargets.Add(t);
+            }
+        }
+
+        if (!changed) return instr;
+
+        return new ManagedInstructionDescriptor
+        {
+            Offset       = instr.Offset,
+            Length       = instr.Length,
+            Bytes        = instr.Bytes,
+            Mnemonic     = instr.Mnemonic,
+            RawMnemonic  = instr.RawMnemonic,
+            Operands     = instr.Operands,
+            Flow         = instr.Flow,
+            Targets      = newTargets.ToArray(),
+            Arch         = instr.Arch,
+            Comment      = instr.Comment,
+        };
+    }
+
+    private IEnumerable<ulong> ReadDynamicPointerArray(ulong arrayVa)
+    {
+        ElfSection? arraySection = null;
+        foreach (var s in _dump.Sections)
+        {
+            if (!s.IsAllocated) continue;
+            if (arrayVa >= s.Address && arrayVa < s.Address + s.Size)
+            {
+                arraySection = s;
+                break;
+            }
+        }
+        if (arraySection is null) yield break;
+
+        var arrayBytes = ReadSectionBytes(arraySection);
+        var ptrSize = _is64Bit ? 8 : 4;
+        var startOff = (int)(arrayVa - arraySection.Address);
+
+        for (var i = startOff; i + ptrSize <= arrayBytes.Length; i += ptrSize)
+        {
+            var ptr = _is64Bit ? ReadU64(arrayBytes, i) : ReadU32(arrayBytes, i);
+            if (ptr == 0) break;
+            yield return ptr;
+        }
+    }
+        
+    /// <summary>
+    /// Runs full analysis over all executable sections: decode then recursive descent then
+    /// filter reachable -> build local labels. Populates <see cref="_labelByVa"/>
+    /// as a side effect. Text operands are formatted with symbol/GOT substitution.
+    /// </summary>
+    public AnalysedInstruction[] GetAnalysedIrArray()
+    {
+        _labelByVa.Clear();
+        var result = new List<AnalysedInstruction>();
+
+        var execSections = _info.Sections
+            .Select((s, idx) => (Section: s, Index: idx))
+            .Where(t => t.Section.IsExecutable)
+            .OrderBy(t => t.Section.Address)
+            .ToArray();
+
+        foreach (var (section, index) in execSections)
+        {
+            var bytes = ReadSectionBytes(section);
+            if (bytes.Length == 0) continue;
+
+            var sectionNumber = index;
+            var seeds = CollectSeeds(sectionNumber, section, bytes);
+            if (seeds.Count == 0 && bytes.Length <= 0x1000)
+                seeds.Add(0);
+            if (seeds.Count == 0) continue;
+
+            IReadOnlyList<ManagedInstructionDescriptor> instructions;
+            SortedSet<int> bridgeEntries;
+            try
+            {
+                (instructions, bridgeEntries) = Decode(bytes, seeds);
+            }
+            catch
+            {
+                continue;
+            }
+
+            var allSeeds = new SortedSet<int>(seeds);
+            allSeeds.UnionWith(bridgeEntries);
+
+            var reachable = RunRecursiveDescent(instructions, allSeeds);
+            var kept = instructions
+                .Where(i => reachable.Contains(i.Offset))
+                .OrderBy(i => i.Offset)
+                .ToArray();
+
+            BuildLocalLabels(sectionNumber, kept);
+            CollectSectionAnalysed(section, sectionNumber, kept, result);
+        }
+
+        return result.ToArray();
+    }
+
+    /// <summary>
+    /// VA then display label for every decoded instruction that has a symbol or
+    /// local label. Suitable for <see cref="Sunflower.Graphix.FlowGraphOptions.Names"/>.
+    /// Call after <see cref="GetAnalysedIrArray"/>.
+    /// </summary>
+    public IReadOnlyDictionary<ulong, string> GetLabelMapByVa() =>
+        new Dictionary<ulong, string>(_labelByVa);
+
+    /// <summary>
+    /// Function entry VAs: ELF entry point, all FUNC symbols, dynamic seeds
+    /// (DT_INIT / DT_INIT_ARRAY / DT_FINI / DT_FINI_ARRAY / DT_PREINIT_ARRAY),
+    /// and decoded call targets ("procedure_*" labels).
+    /// Call after <see cref="GetAnalysedIrArray"/>.
+    /// </summary>
+    public IReadOnlySet<ulong> GetFunctionSeeds()
+    {
+        var seeds = new HashSet<ulong>();
+
+        if (_info.EntryPoint != 0)
+            seeds.Add(_info.EntryPoint);
+
+        foreach (var sym in _dump.Symbols)
+        {
+            if (sym.Type != ElfSymbolType.Func) continue;
+            if (string.IsNullOrEmpty(sym.Name)) continue;
+            if (sym.SectionIndex == 0) continue;   // undefined / import
+            seeds.Add(sym.Value);
+        }
+
+        foreach (var dyn in _dump.DynamicEntries)
+        {
+            switch ((long)dyn.Tag)
+            {
+                case Init:
+                case Fini:
+                    seeds.Add(dyn.Val);
+                    break;
+                case InitArray:
+                case FiniArray:
+                case PreinitArray:
+                    foreach (var ptr in ReadDynamicPointerArray(dyn.Val))
+                        seeds.Add(ptr);
+                    break;
+            }
+        }
+
+        foreach (var (va, name) in _labelByVa)
+            if (name.StartsWith(ProcedurePrefix + "_", StringComparison.Ordinal))
+                seeds.Add(va);
+
+        return seeds;
+    }
+
+    /// <summary>
+    /// GOT slot VA then imported symbol name. Suitable for
+    /// <see cref="Sunflower.Graphix.FlowGraphOptions.Imports"/>.
+    /// </summary>
+    public IReadOnlyDictionary<ulong, string> GetGotMap() =>
+        new Dictionary<ulong, string>(_gotToImport);
+        
     public string[] Disassemble()
     {
         _results.Clear();
@@ -155,7 +399,7 @@ public sealed class ElfDecoderService
             return;
         }
 
-        IReadOnlyList<DecodedInstruction> instructions;
+        IReadOnlyList<ManagedInstructionDescriptor> instructions;
         SortedSet<int> bridgeEntries;
         try
         {
@@ -238,9 +482,8 @@ public sealed class ElfDecoderService
         if (dynSyms.Count == 0) return;
 
         // Register .dynsym
-        for (var i = 0; i < dynSyms.Count; i++)
+        foreach (var sym in dynSyms)
         {
-            var sym = dynSyms[i];
             if (string.IsNullOrEmpty(sym.Name)) 
                 continue;
             if (sym.SectionIndex == 0 || sym.SectionIndex >= _dump.Sections.Length) 
@@ -280,22 +523,20 @@ public sealed class ElfDecoderService
                 var at = i * entrySize;
                 ulong rOffset;
                 ulong rInfo;
-                
-                long addend = 0;
 
                 if (_is64Bit)
                 {
                     rOffset = ReadU64(relaBytes, at);
                     rInfo = ReadU64(relaBytes, at + 8);
                     if (isRela) 
-                        addend = (long)ReadU64(relaBytes, at + 16);
+                        _ = (long)ReadU64(relaBytes, at + 16); // Addend
                 }
                 else
                 {
                     rOffset = ReadU32(relaBytes, at);
                     rInfo = ReadU32(relaBytes, at + 4);
                     if (isRela) 
-                        addend = (int)ReadU32(relaBytes, at + 8);
+                        _ = (int)ReadU32(relaBytes, at + 8); // Addend
                 }
 
                 var relType = _is64Bit ? (int)(rInfo & 0xFFFFFFFF) : (int)(rInfo & 0xFF);
@@ -448,18 +689,25 @@ public sealed class ElfDecoderService
         }
     }
     
-    private (IReadOnlyList<DecodedInstruction>, SortedSet<int>) Decode(byte[] bytes, SortedSet<int> seeds)
+    private (IReadOnlyList<ManagedInstructionDescriptor>, SortedSet<int>) Decode(byte[] bytes, SortedSet<int> seeds)
     {
-        var (instrs, _, entries) = ElfDecoderBridge.Decode(bytes, [.. seeds], _is64Bit);
+        var instrs = FlowerDasmFactory.RunRecursive(null, 
+            TargetArchitecture, 
+            [.. seeds], 
+            bytes);
+
+        var decoded = new HashSet<int>(instrs.Select(i => i.Offset));
+        var entries = new SortedSet<int>(seeds.Where(decoded.Contains));
+
         return (instrs, entries);
     }
 
     private static HashSet<int> RunRecursiveDescent(
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         IEnumerable<int> seeds)
     {
-        var byOffset = new Dictionary<int, DecodedInstruction>(instructions.Count);
-        foreach (var i in instructions) 
+        var byOffset = new Dictionary<int, ManagedInstructionDescriptor>(instructions.Count);
+        foreach (var i in instructions)
             byOffset.TryAdd(i.Offset, i);
 
         var reachable = new HashSet<int>();
@@ -474,45 +722,53 @@ public sealed class ElfDecoderService
             if (!byOffset.TryGetValue(off, out var instr)) 
                 continue;
 
-            if (instr.Flow.IsReturn || instr.Flow.IsTerminate || instr.Flow.IsHalt)
+            // Terminator
+            if (instr.Flow is ManagedFlowControl.Return or ManagedFlowControl.Trap)
                 continue;
 
-            foreach (var t in instr.Targets)
+            // Direct target
+            foreach (var dt in instr.Targets.OfType<ManagedDirectTarget>())
             {
-                if (t >= 0 && byOffset.ContainsKey(t))
-                    worklist.Push(t);
+                var target = unchecked((int)dt.Address);
+                if (target >= 0 && byOffset.ContainsKey(target))
+                    worklist.Push(target);
             }
 
-            if (!IsUnconditionalBranch(instr))
-            {
-                var next = off + instr.Length;
-                if (byOffset.ContainsKey(next))
-                    worklist.Push(next);
-            }
+            // Fallthrough
+            if (instr.Flow == ManagedFlowControl.Branch) 
+                continue;
+            
+            var next = off + instr.Length;
+            if (byOffset.ContainsKey(next))
+                worklist.Push(next);
         }
 
         return reachable;
     }
 
-    private static bool IsUnconditionalBranch(DecodedInstruction instr)
-    {
-        var m = instr.Mnemonic.ToUpperInvariant();
-        return m is "JMP" or "JMPF" or "JMPE" or "JMP SHORT" or "JMP NEAR";
-    }
+    private const string ProcedurePrefix = "procedure";
+    private const string LabelPrefix = "label";
 
-    private void BuildLocalLabels(int sectionIndex, IReadOnlyList<DecodedInstruction> instructions)
+    private void BuildLocalLabels(int sectionIndex, IReadOnlyList<ManagedInstructionDescriptor> instructions)
     {
         var keptOffsets = new HashSet<int>(instructions.Select(i => i.Offset));
 
         foreach (var instr in instructions)
         {
-            var isCall = instr.Flow.Equals(FlowControl.Call);
-            foreach (var t in instr.Targets)
+            var isCall = instr.Flow == ManagedFlowControl.Call;
+            foreach (var dt in instr.Targets.OfType<ManagedDirectTarget>())
             {
-                if (t < 0 || !keptOffsets.Contains(t)) continue;
+                var t = unchecked((int)dt.Address);
+                if (t < 0 || !keptOffsets.Contains(t)) 
+                    continue;
+
                 var key = (sectionIndex, t);
-                if (_symbolAt.ContainsKey(key)) continue;
-                if (_localLabelAt.ContainsKey(key)) continue;
+                if (_symbolAt.ContainsKey(key)) 
+                    continue;
+                
+                if (_localLabelAt.ContainsKey(key)) 
+                    continue;
+
                 _localLabelAt[key] = isCall
                     ? $"{ProcedurePrefix}_0x{sectionIndex:X2}_0x{t:X4}"
                     : $"{LabelPrefix}_0x{t:X4}";
@@ -520,13 +776,10 @@ public sealed class ElfDecoderService
         }
     }
 
-    private const string LabelPrefix = "procedure";
-    private const string ProcedurePrefix = "label";
-
-    private void RenderSection(DecodedSection ds, IReadOnlyList<DecodedInstruction> instructions)
+    private void RenderSection(DecodedSection ds, IReadOnlyList<ManagedInstructionDescriptor> instructions)
     {
         var sb = new StringBuilder();
-        sb.AppendLine($"SECTION .{ds.Section.Name}");
+        sb.AppendLine($"SECTION {ds.Section.Name}");
         
         sb.AppendLine(";");
         sb.AppendLine($"; Type: {ds.Section.Type}, Flags: {ds.Section.Flags}");
@@ -569,7 +822,7 @@ public sealed class ElfDecoderService
             : _localLabelAt.GetValueOrDefault((sectionIndex, offset));
     }
 
-    private string FormatOperands(int sectionIndex, ElfSection section, DecodedInstruction instr)
+    private string FormatOperands(int sectionIndex, ElfSection section, ManagedInstructionDescriptor instr)
     {
         if (instr.Operands.Length == 0) return string.Empty;
         var parts = new List<string>(instr.Operands.Length);
@@ -579,51 +832,53 @@ public sealed class ElfDecoderService
         return string.Join(", ", parts);
     }
 
-    private string FormatOperand(int sectionIndex, ElfSection section, DecodedInstruction instr, DecodedOperand op)
+    private string FormatOperand(
+        int sectionIndex, ElfSection section,
+        ManagedInstructionDescriptor instr, ManagedOperand op)
     {
-        // Branch / call target
-        if (instr.Targets.Count() == 1 && op.Part is OperandPart.Imm or OperandPart.SignedImm)
+        // Branch target: [DirectTarget + Relative]
+        if (op is ManagedRelativeOperand
+            && instr.Targets.Length == 1
+            && instr.Targets[0] is ManagedDirectTarget dt)
         {
-            var target = instr.Targets[0];
+            var target = unchecked((int)dt.Address);
             if (target >= 0)
             {
                 var label = ResolveLabel(sectionIndex, target);
                 if (label is not null) return label;
 
-                // Cross-section: target offset maps to another section's VA
                 var targetVa = section.Address + (ulong)target;
                 if (_symbolByVa.TryGetValue(targetVa, out var crossSym))
                     return crossSym;
             }
         }
 
-        // Memory operand
-        if (op.Part is OperandPart.Mem mem)
+        // Memory operand: GOT / symbol resolution (x86-specific)
+        if (op is ManagedMemoryOperand mem)
         {
-            var va = ResolveMemoryVa(section, instr, mem.Item);
+            var va = ResolveMemoryVa(section, instr, mem.Memory.RawText);
             if (va is not null)
             {
                 if (_gotToImport.TryGetValue(va.Value, out var imp))
                     return $"[{imp}]";
-
                 if (_symbolByVa.TryGetValue(va.Value, out var sym))
                     return $"[{sym}]";
             }
         }
 
-        // Immediate (32-bit PIC GOT slot)
-        if (!_is64Bit && op.Part is OperandPart.Imm imm)
+        // 32-bit x86 PIC: absolute GOT slot в immediate
+        if (TargetArchitecture is IsaType.I386 or IsaType.I386Protected or IsaType.I686Protected
+            && op is ManagedImmediateOperand imm)
         {
-            var va = imm.Item1;
-            if (_gotToImport.TryGetValue(va, out var imp)) return imp;
-            if (_symbolByVa.TryGetValue(va, out var sym)) return sym;
+            if (_gotToImport.TryGetValue(imm.Value, out var imp)) return imp;
+            if (_symbolByVa.TryGetValue(imm.Value, out var sym)) return sym;
         }
-
-        return ElfDecoderBridge.FormatOperandPart(ProcessorMode.I386, instr.Offset, op);
+        
+        return OperandFormatting.FormatOperand(TargetArchitecture, instr.Offset, op);
     }
 
     /// <summary> Parse memory operand text and compute effective VA when possible. </summary>
-    private static ulong? ResolveMemoryVa(ElfSection section, DecodedInstruction instr, string memText)
+    private static ulong? ResolveMemoryVa(ElfSection section, ManagedInstructionDescriptor instr, string memText)
     {
         if (string.IsNullOrEmpty(memText)) return null;
 
@@ -635,10 +890,18 @@ public sealed class ElfDecoderService
             var rest = memText[(idx + 3)..];
             var plus = rest.IndexOf('+');
             var minus = rest.IndexOf('-');
-            var sign = plus >= 0 ? 1 : minus >= 0 ? -1 : 0;
+            var sign = plus >= 0 
+                ? 1 
+                : minus >= 0 
+                    ? -1 
+                    : 0;
+            
             if (sign == 0) 
                 return null;
-            var cut = sign > 0 ? plus : minus;
+            
+            var cut = sign > 0 
+                ? plus 
+                : minus;
             var dispStr = rest[(cut + 1)..].TrimEnd(']', ' ');
             if (!ulong.TryParse(dispStr.Replace("0x", ""),
                     NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var disp))

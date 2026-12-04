@@ -11,13 +11,18 @@
 // @creator: atolstopyatov2017@vk.com
 using System.Globalization;
 using System.Text;
-using Microsoft.FSharp.Core;
-using Sunflower.Dasm.Intel.Core;
+using Sunflower.Dasm;
+using Sunflower.Dasm.Managed;
 using Sunflower.Mz.Models;
-using Decoder = Sunflower.Dasm.Intel.Core.Decoder;
 
 namespace Sunflower.Mz.Services;
 
+/// <summary>
+/// Recursive-descent disassembler for MS-DOS real-mode programs (MZ / COM).
+/// Built on top of the public Managed disassembler API
+/// (<see cref="Sunflower.Dasm.FlowerDasmFactory"/>), mirroring the approach
+/// used by the SunFlower.Elf plugin.
+/// </summary>
 public sealed class MzDecoderService
 {
     public bool DumpStrings { get; set; } = true;
@@ -29,7 +34,7 @@ public sealed class MzDecoderService
     private readonly byte[] _bytes;
     private readonly long _fileBase;     // file offset of runtime offset 0
     private readonly int _codeStartFile; // file offset of entry point
-    private readonly ProcessorMode _mode;
+    private readonly IsaType _mode;
     private readonly string _opcodeMapPath;
     private readonly string _interruptMapPath;
     private readonly string _memoryModel;
@@ -45,7 +50,7 @@ public sealed class MzDecoderService
         byte[] bytes,
         long fileBase,
         int codeStartFile,
-        ProcessorMode mode,
+        IsaType mode,
         string opcodeMapPath,
         string interruptMapPath,
         string memoryModel,
@@ -66,31 +71,31 @@ public sealed class MzDecoderService
             if (f >= 0 && f + 2 <= _bytes.Length)
                 _relocWordFileOffsets.Add(f);
         }
-        
+
     }
-    
+
     public static MzDecoderService ForMz(
-        string path, MzDumpManager mgr, ProcessorMode mode,
+        string path, MzDumpManager mgr, IsaType mode,
         string opcodeMapPath, string interruptMapPath)
     {
         var bytes = File.ReadAllBytes(path);
         var fileBase = mgr.Header.e_cparhdr * 16L;
         var codeStart = (int)mgr.CodePointer;
         return new MzDecoderService(bytes, fileBase, codeStart, mode,
-            opcodeMapPath, interruptMapPath,"SMALL", mgr.Relocations);
+            opcodeMapPath, interruptMapPath, "SMALL", mgr.Relocations);
     }
 
     public static MzDecoderService ForCom(
-        string path, ProcessorMode mode,
+        string path, IsaType mode,
         string opcodeMapPath, string interruptMapPath)
     {
         var bytes = File.ReadAllBytes(path);
         // load module is file itself
         // runtime base is PSP=0x100 above file base.
         return new MzDecoderService(bytes, -0x100L, 0, mode,
-            opcodeMapPath, interruptMapPath, "TINY",[]);
+            opcodeMapPath, interruptMapPath, "TINY", []);
     }
-    
+
     public string[] Analyse()
     {
         EmitHeader();
@@ -98,8 +103,8 @@ public sealed class MzDecoderService
         var seeds = new SortedSet<int> { _codeStartFile };
         AddFarCallPeekSeeds(seeds);
         AddDataPointerSeeds(seeds); // callbacks / vtables in .DATA
-        
-        if (DiscoverDataProcedures) 
+
+        if (DiscoverDataProcedures)
             AddPrologueSeeds(seeds);
 
         var (instructions, jumpTableBytes) = RunAnalysisLoop(seeds);
@@ -120,7 +125,7 @@ public sealed class MzDecoderService
         EmitFooter();
         return _results.ToArray();
     }
-    
+
     private void EmitHeader()
     {
         _results.AddRange([
@@ -137,7 +142,7 @@ public sealed class MzDecoderService
     }
 
     private void EmitFooter() => _results.Add("END");
-    
+
     /// <summary>
     /// (Should work before decoding process started)
     /// Peeks at file bytes for far call/jump patterns
@@ -147,16 +152,16 @@ public sealed class MzDecoderService
     {
         foreach (var w in _relocWordFileOffsets)
         {
-            if (w < 4) 
+            if (w < 4)
                 continue;
             var opcode = _bytes[w - 4];
-            
-            if (opcode != 0x9A && opcode != 0xEA) 
+
+            if (opcode != 0x9A && opcode != 0xEA)
                 continue;
 
             var off = (ushort)(_bytes[w - 2] | (_bytes[w - 1] << 8));
             var target = _fileBase + off;
-            
+
             if (target >= _codeStartFile && target < _bytes.Length)
                 seeds.Add((int)target);
         }
@@ -201,43 +206,40 @@ public sealed class MzDecoderService
         }
     }
 
-    private (IReadOnlyList<DecodedInstruction> instrs, HashSet<int> jumpTableBytes)
+    private (IReadOnlyList<ManagedInstructionDescriptor> instrs, HashSet<int> jumpTableBytes)
         RunAnalysisLoop(SortedSet<int> seeds)
     {
-        IReadOnlyList<DecodedInstruction> instrs = [];
+        IReadOnlyList<ManagedInstructionDescriptor> instrs = [];
         var jumpTableBytes = new HashSet<int>();
-        var decoderState = Decoder.create(_opcodeMapPath, _interruptMapPath, _mode);
+        var seedArray = seeds.ToArray();
 
         for (var pass = 0; pass < MaxPasses; pass++)
         {
-            var (decoded, _, _) = Decoder.runRecursive(decoderState, _bytes, [.. seeds]);
-            if (decoded is null) break;
+            var decoded = FlowerDasmFactory.RunRecursiveWith(
+                _opcodeMapPath, _interruptMapPath, _mode, seedArray, _bytes);
+            if (decoded is null || decoded.Length == 0) break;
             instrs = decoded;
 
             var added = DiscoverJumpTableTargets(instrs, seeds, jumpTableBytes);
             added |= AddFarCallSeeds(instrs, seeds);
             if (!added) break;
+            seedArray = seeds.ToArray();
         }
 
         return (instrs, jumpTableBytes);
     }
 
-    private bool AddFarCallSeeds(IEnumerable<DecodedInstruction> instrs, SortedSet<int> seeds)
+    private bool AddFarCallSeeds(IEnumerable<ManagedInstructionDescriptor> instrs, SortedSet<int> seeds)
     {
         var added = false;
         foreach (var instr in instrs)
         {
-            if (!(instr.Flow.Equals(FlowControl.Call)
-                  || instr.Flow.IsIndirectCallFar
-                  || instr.Flow.IsIndirectJumpFar))
+            if (!(instr.Flow == ManagedFlowControl.Call || HasFarTransfer(instr)))
                 continue;
 
-            foreach (var op in instr.Operands)
+            foreach (var op in instr.Operands.OfType<ManagedFarPointerOperand>())
             {
-                if (op.Part is not OperandPart.Far far) 
-                    continue;
-                
-                var target = _fileBase + unchecked((int)far.Item2);
+                var target = _fileBase + unchecked((int)op.Offset);
                 if (target >= _codeStartFile && target < _bytes.Length && seeds.Add((int)target))
                     added = true;
             }
@@ -245,12 +247,24 @@ public sealed class MzDecoderService
         return added;
     }
 
+    private static bool HasFarTransfer(ManagedInstructionDescriptor instr)
+    {
+        return instr.Operands.Any(o => o is ManagedFarPointerOperand)
+            || instr.Targets.Any(t => t is ManagedFarTarget);
+    }
+
+    private static bool IsFarCall(ManagedInstructionDescriptor instr)
+    {
+        return instr.Flow == ManagedFlowControl.Call
+            && instr.Operands.Any(o => o is ManagedFarPointerOperand);
+    }
+
     /// <summary>
     /// Discovers the 16-bit jump table
     /// Also accept absolute-offset tables as a fallback (some old linkers might emit those).
     /// </summary>
     private bool DiscoverJumpTableTargets(
-        IReadOnlyList<DecodedInstruction> instrs,
+        IReadOnlyList<ManagedInstructionDescriptor> instrs,
         SortedSet<int> seeds,
         HashSet<int> jumpTableBytes)
     {
@@ -259,11 +273,11 @@ public sealed class MzDecoderService
 
         foreach (var instr in instrs)
         {
-            if (!instr.Flow.IsIndirectJump) continue;
+            if (instr.Flow != ManagedFlowControl.Branch) continue;
 
-            var memOp = instr.Operands.FirstOrDefault(o => o.Part is OperandPart.Mem);
-            if (memOp?.Part is not OperandPart.Mem mem) continue;
-            if (!TryExtractHexDisplacement(mem.Item, out var dispRuntime)) continue;
+            var memOp = instr.Operands.FirstOrDefault(o => o is ManagedMemoryOperand);
+            if (memOp is not ManagedMemoryOperand mem) continue;
+            if (!TryExtractHexDisplacement(mem.Memory.RawText, out var dispRuntime)) continue;
 
             // disp is a DS-relative runtime offset
             var tableFile = _fileBase + dispRuntime;
@@ -318,11 +332,11 @@ public sealed class MzDecoderService
     }
 
     private static HashSet<int> RunRecursiveDescent(
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         IEnumerable<int> seeds,
         HashSet<int> jumpTableBytes)
     {
-        var at = new Dictionary<int, DecodedInstruction>(instructions.Count);
+        var at = new Dictionary<int, ManagedInstructionDescriptor>(instructions.Count);
         foreach (var i in instructions) at.TryAdd(i.Offset, i);
 
         var reachable = new HashSet<int>();
@@ -335,10 +349,13 @@ public sealed class MzDecoderService
             if (jumpTableBytes.Contains(off)) continue;
             if (!reachable.Add(off)) continue;
             if (!at.TryGetValue(off, out var instr)) continue;
-            if (instr.Flow.IsReturn || instr.Flow.IsTerminate || instr.Flow.IsHalt) continue;
+            if (instr.Flow == ManagedFlowControl.Return || instr.Flow == ManagedFlowControl.Trap) continue;
 
             foreach (var t in instr.Targets)
-                if (t >= 0 && at.ContainsKey(t)) stack.Push(t);
+            {
+                if (t is ManagedDirectTarget dt && at.ContainsKey((int)dt.Address))
+                    stack.Push((int)dt.Address);
+            }
 
             if (IsUnconditionalBranch(instr)) continue;
             var next = off + instr.Length;
@@ -348,46 +365,54 @@ public sealed class MzDecoderService
         return reachable;
     }
 
-    private static bool IsUnconditionalBranch(DecodedInstruction i) =>
-        i.Flow.IsJump || i.Flow.IsIndirectJump || i.Flow.IsIndirectJumpFar;
+    private static bool IsUnconditionalBranch(ManagedInstructionDescriptor i) =>
+        i.Flow == ManagedFlowControl.Branch;
 
-    private void BuildLocalLabels(IReadOnlyList<DecodedInstruction> instructions)
+    private void BuildLocalLabels(IReadOnlyList<ManagedInstructionDescriptor> instructions)
     {
         var kept = new HashSet<int>(instructions.Select(i => i.Offset));
         foreach (var instr in instructions)
         {
             foreach (var target in instr.Targets)
             {
-                if (target < 0 || !kept.Contains(target)) continue;
-                if (_labels.ContainsKey(target)) continue;
-                _labels[target] = $"label_0x{target:X4}";
+                if (target is not ManagedDirectTarget dt) 
+                    continue;
+                
+                var t = (int)dt.Address;
+                
+                if (t < 0 || !kept.Contains(t)) 
+                    continue;
+                if (_labels.ContainsKey(t)) 
+                    continue;
+                
+                _labels[t] = $"label_0x{t:X4}";
             }
         }
     }
 
-    private HashSet<int> ComputeCallTargets(IReadOnlyList<DecodedInstruction> instructions)
+    private HashSet<int> ComputeCallTargets(IReadOnlyList<ManagedInstructionDescriptor> instructions)
     {
         var set = new HashSet<int>();
         foreach (var instr in instructions)
         {
-            if (!(instr.Flow.Equals(FlowControl.Call) || instr.Flow.IsIndirectCallFar))
+            if (!(instr.Flow == ManagedFlowControl.Call || IsFarCall(instr)))
                 continue;
 
             foreach (var t in instr.Targets)
             {
-                var translated = TranslateTarget(t);
+                if (t is not ManagedDirectTarget dt) continue;
+                var translated = TranslateTarget((int)dt.Address);
                 if (translated >= _codeStartFile && translated < _bytes.Length)
                     set.Add(translated);
             }
 
             // direct far calls: add from Far operand explicitly
-            foreach (var op in instr.Operands)
-                if (op.Part is OperandPart.Far far)
-                {
-                    var target = _fileBase + unchecked((int)far.Item2);
-                    if (target >= _codeStartFile && target < _bytes.Length)
-                        set.Add((int)target);
-                }
+            foreach (var op in instr.Operands.OfType<ManagedFarPointerOperand>())
+            {
+                var target = _fileBase + unchecked((int)op.Offset);
+                if (target >= _codeStartFile && target < _bytes.Length)
+                    set.Add((int)target);
+            }
         }
         return set;
     }
@@ -400,7 +425,7 @@ public sealed class MzDecoderService
     }
 
     private void RenderCode(
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         SortedSet<int> seeds,
         HashSet<int> callTargets)
     {
@@ -445,15 +470,13 @@ public sealed class MzDecoderService
             var bytesStr = BitConverter.ToString(instr.Bytes).Replace("-", " ");
             var notes = BuildAnnotation(instr);
 
-            var comment = FSharpOption<string>.get_IsNone(instr.Comment) 
-                ? "" 
-                : instr.Comment.Value; 
-            
+            var comment = instr.Comment ?? "";
+
             _results.Add($"\t{fullText,-30} ; 0x{instr.Offset:X4} {bytesStr}{notes} {comment}");
 
-            if (instr.Flow.IsReturn)
+            if (instr.Flow == ManagedFlowControl.Return)
                 _results.Add($"; returned to {currentProc ?? "caller"}");
-            else if (instr.Flow.IsTerminate)
+            else if (instr.Flow == ManagedFlowControl.Trap)
                 _results.Add("; terminated");
         }
 
@@ -467,16 +490,16 @@ public sealed class MzDecoderService
             RenderDataRange(cover, _bytes.Length - cover);
     }
 
-    private string FormatOperands(DecodedInstruction instr)
+    private string FormatOperands(ManagedInstructionDescriptor instr)
     {
         var parts = new List<string>();
         foreach (var op in instr.Operands)
         {
-            var text = Decoder.formatOperandPart(_mode, instr.Offset, op.Part);
+            var text = OperandFormatting.FormatOperand(_mode, instr.Offset, op);
 
-            if (op.Part is OperandPart.Far far && !string.IsNullOrEmpty(text))
+            if (op is ManagedFarPointerOperand far && !string.IsNullOrEmpty(text))
             {
-                var target = _fileBase + unchecked((int)far.Item2);
+                var target = _fileBase + unchecked((int)far.Offset);
                 if (_labels.TryGetValue((int)target, out var lbl)) text = lbl;
             }
 
@@ -485,7 +508,7 @@ public sealed class MzDecoderService
         return string.Join(", ", parts.Where(p => p.Length > 0));
     }
 
-    private string BuildAnnotation(DecodedInstruction instr)
+    private string BuildAnnotation(ManagedInstructionDescriptor instr)
     {
         var notes = new List<string>();
 
@@ -498,12 +521,12 @@ public sealed class MzDecoderService
             }
         }
 
-        if (instr.Flow.IsIndirectCallFar || instr.Flow.IsIndirectJumpFar)
+        if (HasFarTransfer(instr))
         {
-            var far = instr.Operands.FirstOrDefault(o => o.Part is OperandPart.Far);
-            if (far?.Part is OperandPart.Far f)
+            var far = instr.Operands.FirstOrDefault(o => o is ManagedFarPointerOperand);
+            if (far is ManagedFarPointerOperand f)
             {
-                var target = _fileBase + unchecked((int)f.Item2);
+                var target = _fileBase + unchecked((int)f.Offset);
                 notes.Add($"far->file 0x{target:X4}");
             }
         }
@@ -530,7 +553,7 @@ public sealed class MzDecoderService
 
             if (b == 0 && runLen >= zeroThreshold)
             {
-                _results.Add($"\tDB {runLen} DUP (0x00),".PadRight(30) + $" ; 0x{runStart:X4} padding");
+                _results.Add($"\tDB {runLen} DUP (0x00),".PadRight(30) + $"; 0x{runStart:X4} padding");
                 continue;
             }
 
@@ -539,7 +562,7 @@ public sealed class MzDecoderService
             {
                 var take = Math.Min(bytesPerLine, i - pos);
                 var payload = string.Join(", ", _bytes[pos..(pos + take)].Select(x => $"0x{x:X2}"));
-                _results.Add($"\tDB {payload},".PadRight(30) + $" ; 0x{pos:X4}");
+                _results.Add($"\tDB {payload},".PadRight(30) + $"; 0x{pos:X4}");
                 pos += take;
                 linesLeft--;
             }
@@ -564,7 +587,7 @@ public sealed class MzDecoderService
 
             var text = Encoding.ASCII.GetString(_bytes, i, len);
             if (seen.Add(text))
-                _results.Add($"\tDB {"\"" + text + "\"",-40} ; 0x{i:X4} len={len}");
+                _results.Add($"\tDB \"{text}\",-40 ; 0x{i:X4} len={len}");
             i = j;
         }
     }

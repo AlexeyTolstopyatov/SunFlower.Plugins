@@ -27,5 +27,5 @@ public class Os2v2ExecutableDasmFlower : IFlower
         return Task.CompletedTask;
     }
 
-    public string Name => "Decode IBM OS/2 Linear eXecutable (i386)";
+    public string Name => "LX Try Disassemble IBM OS/2 Image";
 }

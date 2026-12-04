@@ -9,12 +9,6 @@
 
 namespace SunFlower.Elf.Headers;
 
-/// <summary> ELF magic number: \x7fELF </summary>
-public static class ElfMagic
-{
-    public const uint Magic = 0x464c457f; // "\x7fELF" in little-endian
-}
-
 /// <summary> e_ident indices </summary>
 public static class ElfIdentConst
 {
@@ -195,6 +189,8 @@ public enum ElfDynamicTag : long
     RelasZ = 8,
     Relent = 9,
     RelaEnt = 10,
+    Init = 11,
+    
     Versym = 13,
     RelCount = 0x6ffffffd,
     Flags = 0x6ffffff0,

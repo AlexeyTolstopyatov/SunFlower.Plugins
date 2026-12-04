@@ -7,19 +7,12 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
-using Sunflower.Dasm.Intel.Core;
+using Sunflower.Dasm;
+using Sunflower.Dasm.Managed;
 using SunFlower.Pe.Headers;
 using SunFlower.Pe.Models;
 
 namespace SunFlower.Pe.Services;
-
-internal sealed record DecodedSection(
-    int Number,
-    PeSection Section,
-    byte[] Bytes,
-    IReadOnlyList<DecodedInstruction>? Instructions,
-    SortedSet<int>? EntryPoints,
-    string? Error = null);
 
 public sealed class PeDecoderService : DirectoryManager
 {
@@ -27,7 +20,7 @@ public sealed class PeDecoderService : DirectoryManager
     private const string ProcedurePrefix = "procedure";
     private const string LabelPrefix = "label";
 
-    private readonly ExportFunction[] _dumpExports = [];
+    private readonly ExportFunction[] _dumpExports;
     private readonly AddressTableModule[] _dumpIatModules = [];
     private readonly uint _entryPointRva;
 
@@ -40,12 +33,15 @@ public sealed class PeDecoderService : DirectoryManager
     private readonly bool _is64Bit;
     private readonly Dictionary<uint, string> _labelByVa = [];
     private readonly Dictionary<uint, uint> _pointerAt = [];
-    private readonly uint[] _relocatedVas = [];
-    private readonly ulong[] _relocatedVas64 = [];
+    private readonly uint[] _relocatedVas;
+    private readonly ulong[] _relocatedVas64;
+    private readonly PeSection[] _orderedSections;
 
     private readonly List<string> _results = [];
     private readonly Dictionary<uint, string> _stringAt = [];
 
+    public readonly IsaType _targetArchitecture;
+    
     private uint? _imageSizeCache;
 
     public PeDecoderService(
@@ -59,8 +55,23 @@ public sealed class PeDecoderService : DirectoryManager
         _info = dump.ImageDetails;
         _is64Bit = dump.Is64Bit;
 
+        _targetArchitecture = dump.FileHeader.Machine switch
+        {
+            0x014C => IsaType.I686Protected,
+            0x8664 => IsaType.Amd64,
+            0x01C0 => IsaType.Aarch32,
+            0xAA64 => IsaType.Aarch64,
+            _ => throw new NotSupportedException("Sunflower Disassembler Backend doesn't support given architecture.")
+        };
+        
         _relocatedVas = relocs.RelocatedVas.ToArray();
         _relocatedVas64 = relocs.RelocatedVas64.ToArray();
+        // Section order is used as a stable 1-based index across the whole service:
+        //   - GetProgramText() assigns sectionNumber = i + 1
+        //   - SectionOffset() returns (section = i + 1, offset)
+        //   - AnalyseInstructions / ResolveLabel look up by (sectionNumber - 1)
+        // All must use the same ordering; caching enforces that.
+        _orderedSections = dump.PeSections.OrderBy(sr => sr.VirtualAddress).ToArray();
 
         _entryPointRva = _info.EntryPoint;
         _dumpExports = exports.ExportTable.Functions.ToArray();
@@ -91,11 +102,63 @@ public sealed class PeDecoderService : DirectoryManager
 
         BuildPointerMap();
     }
+    /// <summary>
+    /// Function-entry VAs: EP + every named export. Used by CFG builders as
+    /// initial procedure seeds. Independent from <see cref="CollectEntryPoints"/>
+    /// (which returns section-relative offsets for the decoder).
+    /// </summary>
+    public IReadOnlySet<ulong> GetSeedVas()
+    {
+        var seeds = new HashSet<ulong>();
 
-    public bool DumpStrings { get; set; } = true;
-    public int MinStringLength { get; set; } = 4;
+        if (_entryPointRva != 0 && IsInsideImage(_entryPointRva))
+            seeds.Add(_info.ImageBase + _entryPointRva);
 
+        foreach (var exp in _dumpExports)
+        {
+            var rva = (uint)exp.Address;
+            if (IsInsideImage(rva))
+                seeds.Add(_info.ImageBase + rva);
+        }
 
+        return seeds;
+    }
+
+    public Dictionary<ulong, string> GetIatMap()
+    {
+        return _iatSymbolByVa;
+    }
+
+    /// <summary>
+    /// Export names keyed by absolute VA (image base + RVA), suitable for
+    /// <see cref="Sunflower.Graphix.FlowGraphOptions.Names"/> and
+    /// <see cref="Sunflower.Graphix.FlowGraphOptions.FunctionSeeds"/>.
+    /// </summary>
+    public IReadOnlyDictionary<ulong, string> GetExportMapByVa()
+    {
+        var result = new Dictionary<ulong, string>();
+        foreach (var exp in _dumpExports)
+        {
+            var rva = (uint)exp.Address;
+            if (!IsInsideImage(rva)) continue;
+            var va = _info.ImageBase + rva;
+            result.TryAdd(va, exp.Name);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Overload that resolves the 1-based section number itself. Keeps the
+    /// section-relative return type so the decoder-facing contract is unchanged.
+    /// </summary>
+    public SortedSet<int> CollectEntryPoints(PeSection section, byte[] bytes)
+    {
+        var index = Array.IndexOf(_orderedSections, section);
+        if (index < 0) return [];
+        return CollectEntryPoints(index + 1, bytes);
+    }
+    private bool DumpStrings { get; set; } = true;
+    private int MinStringLength { get; set; } = 4;
     private uint ImageSize => _imageSizeCache ??= ComputeImageSize();
 
     private uint ComputeImageSize()
@@ -109,7 +172,9 @@ public sealed class PeDecoderService : DirectoryManager
 
     private bool IsInsideImage(uint va)
     {
-        if (va < _info.ImageBase) return false;
+        if (va < _info.ImageBase) 
+            return false;
+        
         return va - _info.ImageBase < ImageSize;
     }
 
@@ -183,16 +248,49 @@ public sealed class PeDecoderService : DirectoryManager
     {
         if (_iatSymbolByVa.TryGetValue(va, out var sym)) return sym;
         if (_relocatedVas.Contains(va)) return $"dword_{va:X8}";
-        if (_pointerAt.TryGetValue(va, out var target))
-        {
-            var targetLabel = GetLabelOrNullForVirtualAddress(target);
-            return targetLabel is not null ? $"dword_{targetLabel}" : $"dword_{va:X8}";
-        }
-
-        return null;
+        
+        if (!_pointerAt.TryGetValue(va, out var target)) 
+            return null;
+        
+        var targetLabel = GetLabelOrNullForVirtualAddress(target);
+        return targetLabel is not null 
+            ? $"dword_{targetLabel}" 
+            : $"dword_{va:X8}";
     }
 
-    public string[] Disassemble()
+    public string[] GetProgramText()
+    {
+        var (filtered, totalRaw, totalKept) = GetIrArray();  
+
+        _results.Add($"; Recursive descent: {totalKept} reachable / {totalRaw} decoded instructions");
+        _results.Add("; Unreachable bytes are emitted as data below.");
+        
+        // Finalize the results
+        // Render all program pseudocode
+        foreach (var ds in filtered)
+        {
+            if (ds.Instructions is null)
+            {
+                _results.Add(";");
+                _results.Add(
+                    $"; Section#{ds.Number} ({SectionName(ds.Section)}): disassembler was failed ({ds.Error}), kept as data");
+                _results.Add(";");
+                var sb = new StringBuilder();
+                RenderDataRange(sb, ds.Number, ds.Bytes, 0, ds.Bytes.Length);
+                _results.Add(sb.ToString());
+                if (DumpStrings) DumpSectionStrings(ds.Number, ds.Bytes);
+                continue;
+            }
+
+            var analysed = AnalyseInstructions(ds.Number, ds.Instructions);
+            RenderSection(ds.Number, ds.Section, ds.Bytes, analysed);
+            if (DumpStrings) DumpSectionStrings(ds.Number, ds.Bytes);
+        }
+
+        return _results.ToArray();
+    }
+
+    internal (List<DecodedSection> sectionIRs, int totalRaw, int totalKept) GetIrArray()
     {
         if (_entryPointRva != 0)
         {
@@ -226,16 +324,18 @@ public sealed class PeDecoderService : DirectoryManager
         for (var i = 0; i < orderedSections.Length; i++)
         {
             var section = orderedSections[i];
-            if (!IsExecutable(section)) continue;
+            if (!IsExecutable(section)) 
+                continue;
 
             var sectionNumber = i + 1;
             var bytes = ReadSectionBytes(section);
-            if (bytes is null || bytes.Length == 0) continue;
+            if (bytes is null || bytes.Length == 0) 
+                continue;
 
             var entryPoints = CollectEntryPoints(sectionNumber, bytes);
             try
             {
-                var (instructions, entrySet, _) = RunAnalysisLoop(bytes, entryPoints);
+                var (instructions, entrySet) = RunAnalysisLoop(bytes, entryPoints);
                 decoded.Add(new DecodedSection(sectionNumber, section, bytes, instructions, entrySet));
             }
             catch (Exception ex)
@@ -272,36 +372,69 @@ public sealed class PeDecoderService : DirectoryManager
             filtered.Add(ds with { Instructions = kept });
         }
 
-        _results.Add($"; Recursive descent: {totalKept} reachable / {totalRaw} decoded instructions");
-        _results.Add("; Unreachable bytes are emitted as data below.");
-
         // Pass #4
         // global label map from "defined as reachable" code
         BuildLabelMap(filtered);
+        
+        return (filtered, totalRaw, totalKept);
+    }
 
-        // Finalize the results
-        // Render all program pseudocode
-        foreach (var ds in filtered)
+    internal AnalysedInstruction[] GetAnalysedIrArray()
+    {
+        var (decodedSections, raw, kept) = GetIrArray();
+        var analysed = new List<AnalysedInstruction>();
+        
+        foreach (var decodedSection in decodedSections)
         {
-            if (ds.Instructions is null)
-            {
-                _results.Add(";");
-                _results.Add(
-                    $"; Section#{ds.Number} ({SectionName(ds.Section)}): i386 decoding failed ({ds.Error}), kept as data");
-                _results.Add(";");
-                var sb = new StringBuilder();
-                RenderDataRange(sb, ds.Number, ds.Bytes, 0, ds.Bytes.Length);
-                _results.Add(sb.ToString());
-                if (DumpStrings) DumpSectionStrings(ds.Number, ds.Bytes);
-                continue;
-            }
-
-            var analysed = AnalyseInstructions(ds.Number, ds.Instructions, ds.EntryPoints!, ProcessorMode.I386);
-            RenderSection(ds.Number, ds.Section, ds.Bytes, analysed, ds.EntryPoints!);
-            if (DumpStrings) DumpSectionStrings(ds.Number, ds.Bytes);
+            analysed.AddRange(AnalyseInstructions(decodedSection.Number, decodedSection.Instructions ?? []));
         }
 
-        return _results.ToArray();
+        return analysed.ToArray();
+    }
+    
+    /// <summary>
+    ///     Full label map after analysis
+    ///     VA -> display name
+    ///     ("main", export names, "procedure_*", "label_*").
+    ///     Call after GetAnalysedIrArray() it fills _labelByVa as a side effect.
+    /// </summary>
+    public IReadOnlyDictionary<ulong, string> GetLabelMapByVa()
+    {
+        var result = new Dictionary<ulong, string>(_labelByVa.Count);
+        foreach (var (va, name) in _labelByVa)
+            result[va] = name;
+        
+        return result;
+    }
+    /// <summary>
+    ///     Instruction text formatter. Called with absolute VA so the plugin
+    ///     can look up preprocessed text (labels, IAT substitutions, etc.).
+    ///     Return null to fall back to the default formatter.
+    /// </summary>
+    public Func<ulong, ManagedInstructionDescriptor, string?>? FormatInstruction { get; init; }
+    
+    /// <summary>
+    ///     Function entry VAs: EP ("main"), exports, and every "procedure_*" label
+    ///     (i.e. every decoded direct call).
+    ///     Excludes "label_*" jump targets.
+    ///     Call after GetAnalysedIrArray() it fills _labelByVa as a side effect.
+    /// </summary>
+    public IReadOnlySet<ulong> GetFunctionSeeds()
+    {
+        var exportNames = new HashSet<string>(_dumpExports.Select(e => e.Name), StringComparer.Ordinal);
+        var seeds = new HashSet<ulong>();
+
+        foreach (var (va, name) in _labelByVa)
+        {
+            if (name == "main"
+                || name.StartsWith("procedure_", StringComparison.Ordinal)
+                || exportNames.Contains(name))
+            {
+                seeds.Add(va);
+            }
+        }
+
+        return seeds;
     }
 
     /// <summary>
@@ -311,8 +444,7 @@ public sealed class PeDecoderService : DirectoryManager
     /// </summary>
     private HashSet<uint> RunRecursiveDescent(IReadOnlyList<DecodedSection> sections)
     {
-        // VA -> (instruction, section VA)
-        var map = new Dictionary<uint, (DecodedInstruction Instr, uint SectionVa)>();
+        var map = new Dictionary<uint, (ManagedInstructionDescriptor Instr, uint SectionVa)>();
         foreach (var ds in sections)
         {
             if (ds.Instructions is null) continue;
@@ -324,7 +456,6 @@ public sealed class PeDecoderService : DirectoryManager
         var reachable = new HashSet<uint>();
         var worklist = new Stack<uint>();
 
-        // Seeds
         foreach (var ds in sections)
         {
             if (ds.EntryPoints is null) continue;
@@ -342,42 +473,35 @@ public sealed class PeDecoderService : DirectoryManager
             var instr = entry.Instr;
             var sectionVa = entry.SectionVa;
 
-            if (instr.Flow.IsReturn || instr.Flow.IsTerminate || instr.Flow.IsHalt)
+            if (instr.Flow is ManagedFlowControl.Return or ManagedFlowControl.Trap)
                 continue;
 
-            // Branch / call targets
-            foreach (var target in instr.Targets)
+            foreach (var dt in instr.Targets.OfType<ManagedDirectTarget>())
             {
+                var target = unchecked((int)dt.Address);
                 if (target < 0) continue;
                 var targetVa = sectionVa + (uint)target;
                 if (IsInsideImage(targetVa))
                     worklist.Push(targetVa);
             }
 
-            // Fall-through (except unconditional branches)
-            if (!IsUnconditionalBranch(instr))
-            {
-                var fallVa = sectionVa + (uint)(instr.Offset + instr.Length);
-                if (IsInsideImage(fallVa))
-                    worklist.Push(fallVa);
-            }
+            if (instr.Flow == ManagedFlowControl.Branch)
+                continue;
+
+            var fallVa = sectionVa + (uint)(instr.Offset + instr.Length);
+            if (IsInsideImage(fallVa))
+                worklist.Push(fallVa);
         }
 
         return reachable;
     }
 
-    private static bool IsUnconditionalBranch(DecodedInstruction instr)
+    private static bool IsBranchOrCall(ManagedInstructionDescriptor instr)
     {
-        return instr.Flow.IsJump || instr.Flow.IsIndirectJump;
-    }
-
-    private static bool IsBranchOrCall(DecodedInstruction instr)
-    {
-        return instr.Flow.IsCall || 
-               instr.Flow.IsIndirectJumpFar ||
-               instr.Flow.IsConditionalJump ||
-               instr.Flow.IsIndirectCall || 
-               instr.Flow.IsIndirectCallFar;
+        return instr.Flow is
+            ManagedFlowControl.Call or
+            ManagedFlowControl.Branch or
+            ManagedFlowControl.Conditional;
     }
 
     /// <summary>
@@ -392,7 +516,7 @@ public sealed class PeDecoderService : DirectoryManager
         {
             var entryVa = _info.ImageBase + _entryPointRva;
             if (IsInsideImage(entryVa))
-                _labelByVa[entryVa] = "main"; // <-- Name of the program entry point
+                _labelByVa[entryVa] = "main";
         }
 
         foreach (var exp in _dumpExports)
@@ -404,15 +528,18 @@ public sealed class PeDecoderService : DirectoryManager
 
         foreach (var ds in sections)
         {
-            if (ds.Instructions is null) continue;
+            if (ds.Instructions is null)
+                continue;
             var sectionVa = _info.ImageBase + ds.Section.VirtualAddress;
             foreach (var instr in ds.Instructions)
             {
-                var isCall = instr.Flow.Equals(FlowControl.Call);
-                foreach (var t in instr.Targets)
+                var isCall = instr.Flow == ManagedFlowControl.Call;
+
+                foreach (var dt in instr.Targets.OfType<ManagedDirectTarget>())
                 {
-                    if (t < 0) continue;
-                    var targetVa = sectionVa + (uint)t;
+                    var target = unchecked((int)dt.Address);
+                    if (target < 0) continue;
+                    var targetVa = sectionVa + (uint)target;
                     if (!IsInsideImage(targetVa)) continue;
                     if (_labelByVa.ContainsKey(targetVa)) continue;
 
@@ -424,17 +551,16 @@ public sealed class PeDecoderService : DirectoryManager
         }
     }
 
-    private static bool IsExecutable(PeSection section)
+    public static bool IsExecutable(PeSection section)
     {
         return (section.Characteristics & ExecutableMask) != 0;
     }
 
     private (int section, int offset)? SectionOffset(uint rva)
     {
-        var index = 0;
-        foreach (var section in _info.Sections.OrderBy(s => s.VirtualAddress))
+        for (var i = 0; i < _orderedSections.Length; i++)
         {
-            index++;
+            var section = _orderedSections[i];
             var spanSize = section.VirtualSize > section.SizeOfRawData
                 ? section.VirtualSize
                 : section.SizeOfRawData;
@@ -443,7 +569,7 @@ public sealed class PeDecoderService : DirectoryManager
             var end = start + spanSize;
             var rv = (ulong)rva;
             if (rv >= start && rv < end)
-                return (index, (int)(rv - start));
+                return (i + 1, (int)(rv - start));
         }
 
         return null;
@@ -466,7 +592,7 @@ public sealed class PeDecoderService : DirectoryManager
         return reader.ReadBytes(size);
     }
 
-    private SortedSet<int> CollectEntryPoints(int sectionNumber, byte[] bytes)
+    public SortedSet<int> CollectEntryPoints(int sectionNumber, byte[] bytes)
     {
         var entryPoints = new SortedSet<int>();
         var ep = SectionOffset(_entryPointRva);
@@ -484,45 +610,58 @@ public sealed class PeDecoderService : DirectoryManager
         return entryPoints;
     }
 
-    private (IReadOnlyList<DecodedInstruction> instructions, SortedSet<int> entrySet, int followed)
+    private (IReadOnlyList<ManagedInstructionDescriptor> instructions, SortedSet<int> entrySet)
         RunAnalysisLoop(byte[] bytes, SortedSet<int> entryPoints)
     {
-        var (instructions, _, entries) = PeDecoderBridge.Decode(bytes, [.. entryPoints], _is64Bit);
-        return (instructions, entries, 0);
+        var instructions = FlowerDasmFactory.RunRecursive(null, _targetArchitecture, [.. entryPoints], bytes);
+
+        var decodedOffsets = new HashSet<int>(instructions.Select(i => i.Offset));
+        var entries = new SortedSet<int>(entryPoints.Where(decodedOffsets.Contains));
+
+        return (instructions, entries);
     }
 
     private IReadOnlyList<AnalysedInstruction> AnalyseInstructions(
         int sectionNumber,
-        IReadOnlyList<DecodedInstruction> instructions,
-        SortedSet<int> entrySet,
-        ProcessorMode mode)
+        IReadOnlyList<ManagedInstructionDescriptor> instructions)
     {
-        var section = _info.Sections.OrderBy(s => s.VirtualAddress).ElementAt(sectionNumber - 1);
+        var section = _orderedSections[sectionNumber - 1];
         var sectionVaBase = _info.ImageBase + section.VirtualAddress;
 
-        var callTargets = new HashSet<int>(
-            instructions
-                .Where(i => i.Flow.Equals(FlowControl.Call))
-                .SelectMany(i => i.Targets));
+        // var callTargets = new HashSet<int>(
+        //     instructions
+        //         .Where(i => i.Flow == ManagedFlowControl.Call)
+        //         .SelectMany(i => i.Targets.OfType<ManagedDirectTarget>())
+        //         .Select(t => unchecked((int)t.Address)));
 
         var result = new List<AnalysedInstruction>(instructions.Count);
         foreach (var instruction in instructions)
         {
             var label = ResolveLabel(sectionNumber, instruction.Offset);
-            var instrFixups = CollectIatFixupsForInstruction(instruction);
-            var analysedOps = new List<AnalysedOperand>(instruction.Operands.Length);
-            foreach (var op in instruction.Operands)
+
+            // Single-pass fixup discovery
+            var opFixupByIndex = new Dictionary<int, IatFixupSite>();
+            for (var i = 0; i < instruction.Operands.Length; i++)
             {
-                var opFixup = FindIatFixupForOperand(op);
-                var text = FormatOperandWithSubstitution(instruction, op, opFixup, mode, sectionVaBase);
-                analysedOps.Add(new AnalysedOperand(text, opFixup));
+                var f = FindIatFixupForOperand(instruction.Operands[i]);
+                if (f is not null) opFixupByIndex[i] = f;
+            }
+
+            var instrFixups = opFixupByIndex.Values.ToList();
+
+            var analysedOps = new List<AnalysedOperand>(instruction.Operands.Length);
+            for (var i = 0; i < instruction.Operands.Length; i++)
+            {
+                var op = instruction.Operands[i];
+                opFixupByIndex.TryGetValue(i, out var opFixup);
+                var text = FormatOperandWithSubstitution(instruction, op, opFixup, sectionVaBase);
+                analysedOps.Add(new AnalysedOperand(text));
             }
 
             result.Add(new AnalysedInstruction(
+                sectionVaBase + (ulong)instruction.Offset,
                 instruction,
                 label,
-                entrySet.Contains(instruction.Offset),
-                callTargets.Contains(instruction.Offset),
                 analysedOps,
                 instrFixups));
         }
@@ -532,142 +671,132 @@ public sealed class PeDecoderService : DirectoryManager
 
     private string? ResolveLabel(int sectionNumber, int offset)
     {
-        var section = _info.Sections.OrderBy(s => s.VirtualAddress).ElementAt(sectionNumber - 1);
+        var section = _orderedSections[sectionNumber - 1];
         var va = _info.ImageBase + section.VirtualAddress + (uint)offset;
         return _labelByVa.GetValueOrDefault(va);
     }
 
-    private List<IatFixupSite> CollectIatFixupsForInstruction(DecodedInstruction instr)
-    {
-        var result = new List<IatFixupSite>();
-        foreach (var op in instr.Operands)
-        {
-            var f = FindIatFixupForOperand(op);
-            if (f is not null) result.Add(f);
-        }
-
-        return result;
-    }
-
-    private IatFixupSite? FindIatFixupForOperand(DecodedOperand op)
+    private IatFixupSite? FindIatFixupForOperand(ManagedOperand op)
     {
         var value = OperandValue(op);
         if (value is null) return null;
 
         if (_iatSymbolByVa.TryGetValue(value.Value, out var symbol))
-            return new IatFixupSite(value.Value, symbol);
-
+            return new IatFixupSite(symbol);
         if (_iatSymbolByRva.TryGetValue(value.Value, out symbol))
-            return new IatFixupSite(value.Value, symbol);
+            return new IatFixupSite(symbol);
 
         return null;
     }
 
-    private static uint? OperandValue(DecodedOperand op)
+    private static uint? OperandValue(ManagedOperand op) => op switch
     {
-        return op.Part switch
+        ManagedImmediateOperand
         {
-            OperandPart.Imm imm => ToUInt32(imm.Item1),
-            OperandPart.SignedImm si => ToUInt32(si.Item1),
-            OperandPart.Abs abs => ToUInt32(abs.Item1),
-            OperandPart.Mem mem => MemAddress(mem.Item),
-            _ => null
-        };
-    }
-
-    private static uint? ToUInt32(ulong value)
-    {
-        return value <= uint.MaxValue ? (uint?)value : null;
-    }
-
-    private static uint? ToUInt32(long value)
-    {
-        return value is >= 0 and <= uint.MaxValue ? (uint?)value : null;
-    }
+            Signed: false, 
+            Value: <= uint.MaxValue
+        } imm => (uint)imm.Value,
+        ManagedAbsoluteOperand
+        {
+            Address: <= uint.MaxValue
+        } abs => (uint)abs.Address,
+        ManagedMemoryOperand mem => MemAddress(mem.Memory.RawText),
+        _ => null
+    };
 
     private static uint? MemAddress(string memText)
     {
         if (string.IsNullOrEmpty(memText)) return null;
-        var m = Regex.Match(memText, @"0x([0-9A-Fa-f]+)");
-        if (m.Success && uint.TryParse(m.Groups[1].Value, NumberStyles.HexNumber, null, out var v)) return v;
+        var m = Regex.Match(memText, "0x([0-9A-Fa-f]+)");
+
+        if (m.Success && uint.TryParse(m.Groups[1].Value, NumberStyles.HexNumber, null, out var v))
+            return v;
+
         m = Regex.Match(memText, @"\b(\d{6,})\b");
-        if (m.Success && uint.TryParse(m.Groups[1].Value, out var v2)) return v2;
+        if (m.Success && uint.TryParse(m.Groups[1].Value, out var v2))
+            return v2;
+
         return null;
     }
 
     private string FormatOperandWithSubstitution(
-        DecodedInstruction instr,
-        DecodedOperand op,
+        ManagedInstructionDescriptor instr,
+        ManagedOperand op,
         IatFixupSite? fixup,
-        ProcessorMode mode,
         uint sectionVaBase)
     {
+        // 1. IAT fixup
         if (fixup is not null)
-            return op.Part switch
-            {
-                OperandPart.Far => fixup.Symbol,
-                OperandPart.Imm => fixup.Symbol,
-                OperandPart.SignedImm => fixup.Symbol,
-                OperandPart.Abs => $"[{fixup.Symbol}]",
-                OperandPart.Mem mem => ReplaceMemDisplacement(mem.Item, fixup.Symbol),
-                _ => FormatOperandPlain(instr, op, mode)
-            };
-
-        if (op.Part is OperandPart.Mem memOp)
         {
-            var addr = MemAddress(memOp.Item);
+            return op switch
+            {
+                ManagedImmediateOperand => fixup.Symbol,
+                ManagedAbsoluteOperand => $"[{fixup.Symbol}]",
+                ManagedMemoryOperand mem => ReplaceMemDisplacement(mem.Memory.RawText, fixup.Symbol),
+                _ => FormatOperandPlain(instr, op, _targetArchitecture),
+            };
+        }
+
+        // 2. Memory cell resolution (IAT / pointer / relocated)
+        if (op is ManagedMemoryOperand memOp)
+        {
+            var addr = MemAddress(memOp.Memory.RawText);
             if (addr is not null)
             {
                 var cell = ResolveMemoryCell(addr.Value);
                 if (cell is not null)
-                    return ReplaceMemDisplacement(memOp.Item, cell);
+                    return ReplaceMemDisplacement(memOp.Memory.RawText, cell);
             }
         }
 
-        if (op.Part is OperandPart.Imm or OperandPart.SignedImm)
+        // 3. Branch/call target: Rel or Imm on control-transfer instruction
+        // then resolve via Targets to a local/export label.
+        // This is the KEY FIX: previously only Imm was checked, so
+        // E8/E9/7x/0F8x call/jmp targets showed raw hex.
+        if (instr.Targets.Length == 1
+            && instr.Targets[0] is ManagedDirectTarget dt
+            && op is ManagedRelativeOperand or ManagedImmediateOperand)
         {
-            var val = OperandValue(op);
-            if (val is not null)
+            var targetOff = unchecked((int)dt.Address);
+            if (targetOff >= 0)
             {
-                // absolute VA
-                var resolved = LabelForVa(val.Value);
-                if (resolved is not null) return resolved;
-
-                // branch/call target in the decoder's section-relative space
-                //       CALL 0x34DC2 resolves the VA [0x401000 + 0x34DC2 = 0x435DC2]
-                if (IsBranchOrCall(instr))
-                {
-                    var asVa = sectionVaBase + val.Value;
-                    resolved = LabelForVa(asVa);
-                    if (resolved is not null) return resolved;
-                }
+                var targetVa = sectionVaBase + (uint)targetOff;
+                if (_labelByVa.TryGetValue(targetVa, out var lbl)) return lbl;
+                if (IsInsideImage(targetVa)) return $"{LabelPrefix}_{targetVa:X8}";
             }
         }
 
-        if (op.Part is OperandPart.Far far)
+        // 4. Immediate as absolute VA (data address load: mov eax, 0x403040)
+        if (op is ManagedImmediateOperand { Signed: false } imm && imm.Value <= uint.MaxValue)
         {
-            var targetOff = unchecked((int)far.Item2);
-            var exports = _exportAt.Where(x => x.Key.off == targetOff).ToArray();
-            if (exports.Length == 1) return exports[0].Value;
+            var va = (uint)imm.Value;
+            var resolved = LabelForVa(va);
+            if (resolved is not null) return resolved;
+
+            // 5. Section-relative interpretation as fallback heuristic
+            // (rare; covers odd encodings where an Imm holds a section offset)
+            if (IsBranchOrCall(instr))
+            {
+                var asVa = sectionVaBase + va;
+                resolved = LabelForVa(asVa);
+                if (resolved is not null) return resolved;
+            }
         }
 
-        return FormatOperandPlain(instr, op, mode);
+        return FormatOperandPlain(instr, op, _targetArchitecture);
     }
 
     private string? LabelForVa(uint va)
     {
         if (_labelByVa.TryGetValue(va, out var lbl)) return lbl;
         if (_stringAt.TryGetValue(va, out _)) return $"str_{va:X8}";
-
         if (!IsInsideImage(va)) return null;
-
         return $"{LabelPrefix}_{va:X8}";
     }
 
-    private static string FormatOperandPlain(DecodedInstruction instr, DecodedOperand op, ProcessorMode mode)
-    {
-        return PeDecoderBridge.FormatOperandPart(mode, instr.Offset, op);
-    }
+    private static string FormatOperandPlain(
+        ManagedInstructionDescriptor instr, ManagedOperand op, IsaType arch) =>
+        OperandFormatting.FormatOperand(arch, instr.Offset, op);
 
     private static string ReplaceMemDisplacement(string memText, string symbol)
     {
@@ -679,7 +808,7 @@ public sealed class PeDecoderService : DirectoryManager
     }
 
     private void RenderSection(int sectionNumber, PeSection section, byte[] bytes,
-        IReadOnlyList<AnalysedInstruction> analysed, SortedSet<int> entrySet)
+        IReadOnlyList<AnalysedInstruction> analysed)
     {
         var sb = new StringBuilder();
         var labelCount = analysed.Count(a => a.Label is not null);
@@ -714,19 +843,21 @@ public sealed class PeDecoderService : DirectoryManager
             var xrefComment = analysedInstruction.AllFixups.Count > 0
                 ? " xref: " + string.Join(", ", analysedInstruction.AllFixups.Select(f => f.Symbol))
                 : string.Empty;
-            var suffixComment = instr.Comment is not null && instr.Comment.Value.Length > 0
-                ? instr.Comment.Value
-                : string.Empty;
+
+            var suffixComment = !string.IsNullOrEmpty(instr.Comment) ? instr.Comment : string.Empty;
 
             sb.AppendLine(
                 $"\t{fullText,-30} ; {sectionNumber}:0x{instr.Offset:X4} {bytesStr}{suffixComment}{xrefComment}");
 
-            if (instr.Flow.IsReturn)
+            if (instr.Flow == ManagedFlowControl.Return)
                 sb.AppendLine($"; {analysedInstruction.Label} returned a flow control");
-            else if (instr.Flow.IsTerminate)
-                sb.AppendLine($"Terminated ({suffixComment})");
-            else if (instr.Flow.IsHalt)
-                sb.AppendLine("; System Halted");
+            else if (instr.Flow == ManagedFlowControl.Trap)
+            {
+                if (instr.Mnemonic.Contains("HLT", StringComparison.OrdinalIgnoreCase))
+                    sb.AppendLine("; System Halted");
+                else
+                    sb.AppendLine("; Terminated");
+            }
 
             cover = instr.Offset + instr.Length;
         }
@@ -763,6 +894,7 @@ public sealed class PeDecoderService : DirectoryManager
         var result = new List<(int offset, string text)>();
         var i = 0;
         while (i < bytes.Length)
+        {
             if (bytes[i] >= 32 && bytes[i] < 127)
             {
                 var start = i;
@@ -774,6 +906,7 @@ public sealed class PeDecoderService : DirectoryManager
             {
                 i++;
             }
+        }
 
         return result;
     }
@@ -817,30 +950,28 @@ public sealed class PeDecoderService : DirectoryManager
             sb.AppendLine($"; {sectionNumber}:0x{mutableI:X4} {limit - mutableI} more byte(s) of data (omitted)");
     }
 
-    private sealed class IatFixupSite(uint rva, string symbol)
+    internal sealed class IatFixupSite(string symbol)
     {
-        public readonly uint Rva = rva;
         public readonly string Symbol = symbol;
     }
 
-    private sealed record AnalysedOperand(string Text, IatFixupSite? Fixup);
+    internal sealed record AnalysedOperand(string Text);
 
-    private sealed record AnalysedInstruction(
-        DecodedInstruction Instr,
+    internal sealed record AnalysedInstruction(
+        ulong VirtualAddress,
+        ManagedInstructionDescriptor Instr,
         string? Label,
-        bool IsEntryPoint,
-        bool IsCallTarget,
         IReadOnlyList<AnalysedOperand> Operands,
         IReadOnlyList<IatFixupSite> AllFixups);
 
     /// <summary>
-    ///     Intermediate review of pass #1 (see Disassemble subroutine)
+    ///     Intermediate review of pass #1
     /// </summary>
-    private sealed record DecodedSection(
+    public sealed record DecodedSection(
         int Number,
         PeSection Section,
         byte[] Bytes,
-        IReadOnlyList<DecodedInstruction>? Instructions,
+        IReadOnlyList<ManagedInstructionDescriptor>? Instructions,
         SortedSet<int>? EntryPoints,
         string? Error = null);
 }

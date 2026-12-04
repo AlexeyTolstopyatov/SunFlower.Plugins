@@ -14,7 +14,7 @@ using Directory = SunFlower.Pe.Models.Directory;
 
 namespace SunFlower.Pe;
 
-[Flower(FlowerTarget.Data)]
+[Flower(FlowerTarget.Data, "md")]
 [FlowerVersionContract(5, 0, 0)]
 public class PortableExecutableFlower : IFlower
 {
@@ -108,7 +108,7 @@ public class PortableExecutableFlower : IFlower
 
     [Seed(
         name: "Bound Imports",
-        description: "Bound imports (data directory 11). The list of DLLs this image was linked\r\n" +
+        description: "Bound imports (data directory #11). The list of DLLs this image was linked\r\n" +
                      "against with a recorded time/date stamp: the loader may skip rewriting the ImportAddressTable\r\n" +
                      "when the on-disk library still matches. It makes the expected dependency\r\n" +
                      "versions explicit and exposes transitive forwarder references."
@@ -117,7 +117,7 @@ public class PortableExecutableFlower : IFlower
 
     [Seed(
         name: "TLS Directory",
-        description: "Thread Local Storage (data directory 9). Its fields are Virtual Addresses,\r\n" +
+        description: "Thread Local Storage (data directory #9). Its fields are Virtual Addresses,\r\n" +
                      "not RVAs. The callback array is the important part for a disassembler: those\r\n" +
                      "callbacks run BEFORE the entry point, so they are additional code entry points."
     )]
@@ -154,8 +154,7 @@ public class PortableExecutableFlower : IFlower
         DelayImports = delayImportsManager.DelayImportTable.Modules.ToArray();
         BoundImports = boundImportsManager.BoundImportTable.Modules.ToArray();
         TlsDirectory = tlsManager.TlsDirectory;
-        
     });
 
-    public string Name => "Dump Portable Executable";
+    public string Name => "PE Generate MDBook";
 }

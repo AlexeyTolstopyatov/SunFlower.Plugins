@@ -1,0 +1,21 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net8.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+    </PropertyGroup>
+
+    <ItemGroup>
+      <Reference Include="FSharp.Core">
+        <HintPath>..\SunFlower.Ne\bin\Debug\net8.0\FSharp.Core.dll</HintPath>
+      </Reference>
+      <Reference Include="Sunflower.Abstractions">
+        <HintPath>..\..\..\SunFlower\src\SunFlower.Client\bin\Debug\net8.0\SunFlower.Abstractions.dll</HintPath>
+      </Reference>
+      <Reference Include="Sunflower.Dasm">
+        <HintPath>..\..\..\SunFlower\src\Sunflower.Dasm\bin\Debug\net8.0\Sunflower.Dasm.dll</HintPath>
+      </Reference>
+    </ItemGroup>
+
+</Project>

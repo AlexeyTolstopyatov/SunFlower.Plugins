@@ -28,9 +28,9 @@ public class PortableExecutableDasmFlower : IFlower
             exports.Dump();
 
             var decoder = new PeDecoderService(filePath, dump, imports, exports, relocs);
-            Result = decoder.Disassemble();
+            Result = decoder.GetProgramText();
         });
     }
 
-    public string Name => "Decode Portable Executable";
+    public string Name => "PE Try Disassemble Program Image";
 }

@@ -8,20 +8,22 @@
 // @creator: atolstopyatov2017@vk.com
 //
 
-using Sunflower.Dasm.Intel.Core;
-using Decoder = Sunflower.Dasm.Intel.Core.Decoder;
+using Sunflower.Dasm;
+using Sunflower.Dasm.Managed;
 
 namespace Sunflower.Mz.Services;
 
-public class DecoderFactory(ProcessorMode mode)
+/// <summary>
+/// Disassembler factory for PC/MS-DOS relocatable executables (MZ) and .COM programs.
+/// Uses the public Managed disassembler API (Sunflower.Dasm.FlowerDasmFactory),
+/// mirroring the approach used by the SunFlower.Elf plugin.
+/// </summary>
+public class DecoderFactory(IsaType mode)
 {
     private readonly List<string> _results = [];
     public const string MainProcedureLabel = "main:";
-    private string OpcodeMapPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "opcodes286.json");
-    /// <summary>
-    /// Parent process (SunFlower.Client) path holds by BaseDirectory. That's why it works
-    /// </summary>
-    private string InterruptMapPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Interrupt", "dos.json");
+    private string OpcodeMapPath => Path.Combine(AppContext.BaseDirectory, "Intel", "opcodes286.json");
+    private string InterruptMapPath => Path.Combine(AppContext.BaseDirectory, "Interrupt", "dos.json");
     /// <summary>
     /// Applies to the .COM programs. Usually used memory model was tiny
     /// That's why all image could be disassembled
@@ -37,7 +39,7 @@ public class DecoderFactory(ProcessorMode mode)
         // Command file may contain x86 conditional jump to the entry point
         // And I'm expecting for this now. I specially tell you that zero file offset contains
         // near jump to the entry point. Or special commands block and further jump.
-        var svc = MzDecoderService.ForCom(path, ProcessorMode.I186, OpcodeMapPath, InterruptMapPath);
+        var svc = MzDecoderService.ForCom(path, IsaType.I186, OpcodeMapPath, InterruptMapPath);
         _results.AddRange(svc.Analyse());
     }
 
@@ -48,7 +50,10 @@ public class DecoderFactory(ProcessorMode mode)
     /// <param name="manager">program details</param>
     private void DecodePages(ref string path, ref MzDumpManager manager)
     {
-        var svc = MzDecoderService.ForMz(path, manager, ProcessorMode.I186, OpcodeMapPath, InterruptMapPath);
+        // Use the plugin architecture (mode) instead of hardcoded ProcessorMode.I186.
+        // Previously any MZ-EXE was disassembled in 80186 mode, ignoring the IFlower
+        // architecture setting (e.g. I286).
+        var svc = MzDecoderService.ForMz(path, manager, mode, OpcodeMapPath, InterruptMapPath);
         _results.AddRange(svc.Analyse());
     }
 
@@ -81,8 +86,8 @@ public class DecoderFactory(ProcessorMode mode)
         Console.WriteLine($"-> {InterruptMapPath} [Exists]={File.Exists(InterruptMapPath)}");
         #endif
         
-        var decoderState = Decoder.create(OpcodeMapPath, InterruptMapPath, mode);
-        var (instructions, _, _) = Decoder.runRecursive(decoderState, imageBytes, entryPoints);
+        var instructions = FlowerDasmFactory.RunRecursiveWith(
+            OpcodeMapPath, InterruptMapPath, mode, entryPoints, imageBytes);
         
         if (instructions is null)
             return;
@@ -99,8 +104,8 @@ public class DecoderFactory(ProcessorMode mode)
 
             var bytesStr = BitConverter.ToString(instruction.Bytes).Replace("-", " ");
             
-            var suffixComment = instruction.Comment is not null && instruction.Comment.Value.Length > 0
-                ? instruction.Comment.Value
+            var suffixComment = !string.IsNullOrEmpty(instruction.Comment)
+                ? instruction.Comment
                 : string.Empty;
 
             _results.Add(
@@ -108,8 +113,9 @@ public class DecoderFactory(ProcessorMode mode)
         }
     }
     private string FormatOperandPlain(
-        DecodedInstruction instr, DecodedOperand op) =>
-        Decoder.formatOperandPart(mode, instr.Offset, op.Part);
+        ManagedInstructionDescriptor instr,
+        ManagedOperand op) =>
+        OperandFormatting.FormatOperand(mode, instr.Offset, op);
     
     public string[] Decode(string path)
     {
@@ -147,11 +153,10 @@ public class DecoderFactory(ProcessorMode mode)
             // which 16-bit math treats as -10:0100. Then fff0:0000 is the location of the PSP,
             // while the logical address for the entry point (S0+fff0):0100, after relocation goes to the same physical
             // address as does the logical address (S0+0000):0000 of the top of the program image.
-            var stackOffset = manager.StackOffset + manager.Header.sp;
             // Given DOS program. CS:IP defined. Decode code segment starting from entry point
             DecodePages(ref path, ref manager);
         }
-        catch (Exception e)
+        catch
         {
             // ignored
         }

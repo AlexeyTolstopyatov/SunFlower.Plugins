@@ -1,4 +1,5 @@
-﻿using SunFlower.Ne.Headers;
+﻿using Sunflower.Dasm;
+using SunFlower.Ne.Headers;
 using SunFlower.Ne.Models;
 
 namespace SunFlower.Ne.Services;
@@ -36,7 +37,13 @@ public class NeDumpManager : UnsafeManager
     /// <summary>
     /// Segmented EXE header offset
     /// </summary>
-    private uint _offset = 0;
+    private uint _offset;
+    /// <summary>
+    /// Target Instruction Architecture Set for Win16 and 16-bit OS/2 executable image
+    /// is Protected Intel 80286 by default. But some images may contain program text
+    /// which uses 80386 instruction set. 
+    /// </summary>
+    public IsaType TargetCpu = IsaType.I286;
 
     /// <returns> Raw file address </returns>
     private uint Offset(uint address)
@@ -68,6 +75,16 @@ public class NeDumpManager : UnsafeManager
         if (NeHeader.NE_ID != 0x454e && NeHeader.NE_ID != 0x4e45)
             throw new InvalidOperationException("Doesn't have 'NE' signature");
 
+        // Extract target CPU instruction set from the program flags bitmask
+        // #define INSTRUC86 1<<4    //8086 instructions
+        // #define INSTRU286 1<<5    //80286 instructions
+        // #define INSTRU386 1<<6    //80386 instructions
+        // #define INSTRUx87 1<<7    //80x87 (FPU) instructions (OS FPU fixups might be presented :D!!!!!)
+
+        if ((NeHeader.NE_Flags & (1 << 4)) != 0)
+            TargetCpu = IsaType.I286; // <-- Делаю ставку на то, что компиляторы любят обманывать. Лучше расширить ISA 
+        
+        
         var segments = new NeSegmentTableManager(reader,
             Offset(NeHeader.NE_SegmentsTable),
             NeHeader.NE_SegmentsCount,

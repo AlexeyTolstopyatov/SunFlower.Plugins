@@ -31,4 +31,7 @@
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       </None>
     </ItemGroup>
+    <ItemGroup>
+      <ProjectReference Include="..\Sunflower.Graphix\Sunflower.Graphix.csproj" />
+    </ItemGroup>
 </Project>

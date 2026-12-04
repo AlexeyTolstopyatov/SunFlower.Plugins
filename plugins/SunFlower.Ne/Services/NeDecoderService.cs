@@ -20,8 +20,8 @@
 //
 
 using System.Text;
-using Sunflower.Dasm.Intel.Core;
-using Decoder = Sunflower.Dasm.Intel.Core.Decoder;
+using Sunflower.Dasm;
+using Sunflower.Dasm.Managed;
 using SunFlower.Ne.Headers;
 using SunFlower.Ne.Models;
 
@@ -34,36 +34,29 @@ public sealed class NeDecoderService
     /// combine "segment from fixup" with "offset from code bytes"
     /// (classic linker behavior where one half is a placeholder).
     /// </summary>
-    private sealed class FixupSite
+    private sealed class FixupSite(
+        int offset,
+        int size,
+        string symbol,
+        int targetSegment,
+        int targetOffset,
+        int additive,
+        bool isSelectorOnly)
     {
-        public readonly int Segment; // source segment
-        public readonly int Offset; // source offset within segment
-        public readonly int Size; // bytes patched
-        public readonly string Symbol; // resolved symbolic name
+        public readonly int Offset = offset; // source offset within segment
+        public readonly int Size = size; // bytes patched
+        public readonly string Symbol = symbol; // resolved symbolic name
 
-        public readonly int TargetSegment; // 0 = import / unresolved
-        public readonly int TargetOffset;
-        public readonly int Additive;
-        public readonly bool IsSelectorOnly; // AddressType = 2
-
-        public FixupSite(int segment, int offset, int size, string symbol,
-            int targetSegment, int targetOffset, int additive, bool isSelectorOnly)
-        {
-            Segment = segment;
-            Offset = offset;
-            Size = size;
-            Symbol = symbol;
-            TargetSegment = targetSegment;
-            TargetOffset = targetOffset;
-            Additive = additive;
-            IsSelectorOnly = isSelectorOnly;
-        }
+        public readonly int TargetSegment = targetSegment; // 0 = import / unresolved
+        public readonly int TargetOffset = targetOffset;
+        public readonly int Additive = additive;
+        public readonly bool IsSelectorOnly = isSelectorOnly; // AddressType = 2
     }
 
     private sealed record AnalysedOperand(string Text);
 
     private sealed record AnalysedInstruction(
-        DecodedInstruction Instr,
+        ManagedInstructionDescriptor Instr,
         string? Label,
         bool IsEntryPoint,
         bool IsCallTarget,
@@ -78,7 +71,7 @@ public sealed class NeDecoderService
     public int MinStringLength { get; set; } = 4;
 
     private readonly NeDumpManager _dump;
-    private readonly ProcessorMode _mode;
+    private readonly IsaType _mode;
     private readonly string _filePath;
     private readonly int _alignmentShift;
 
@@ -88,15 +81,16 @@ public sealed class NeDecoderService
     private readonly Dictionary<(int seg, int off), FixupSite> _fixupAt = [];
     private readonly Dictionary<(int seg, int off), string> _localLabelAt = [];
     private readonly Dictionary<int, SortedSet<int>> _fixupTargetsBySegment = [];
+    private readonly Dictionary<int, List<AnalysedInstruction>> _analysedBySegment = [];
     private readonly List<string> _results = [];
 
     private string InterruptMap => Path.Combine(AppContext.BaseDirectory, "Interrupt", "dos.json");
     private string OpcodeMap => Path.Combine(AppContext.BaseDirectory, "opcodes286.json");
     private string ExtendedOpcodeMap => Path.Combine(AppContext.BaseDirectory, "opcodes386.json");
 
-    private bool Is32Bit => _mode.Equals(ProcessorMode.I386);
+    private bool Is32Bit => _mode == IsaType.I386Protected;
 
-    public NeDecoderService(string filePath, NeDumpManager dump, ProcessorMode set)
+    public NeDecoderService(string filePath, NeDumpManager dump, IsaType set)
     {
         _filePath = filePath;
         _dump = dump;
@@ -226,8 +220,7 @@ public sealed class NeDecoderService
 
                 if (symbol is null) continue;
 
-                _fixupAt[(segNum, rel.OffsetInSegment)] = new FixupSite(
-                    segNum, rel.OffsetInSegment, size, symbol,
+                _fixupAt[(segNum, rel.OffsetInSegment)] = new FixupSite(rel.OffsetInSegment, size, symbol,
                     target.seg, target.off, 0, isSelectorOnly);
             }
         }
@@ -323,7 +316,7 @@ public sealed class NeDecoderService
         // Offset16/32 from .CODE into .CODE => internal branch/call target
         if (!isCodeRef
             && sourceSegmentModel is not null
-            && sourceSegmentModel.Type == ".CODE"
+            /*&& sourceSegmentModel.Type == ".CODE"*/
             && rel.AddressType is 5 or 13)
         {
             isCodeRef = true;
@@ -387,6 +380,7 @@ public sealed class NeDecoderService
 
         // Pass #5: finally render!!!!!!
         var analysed = AnalyseInstructions(segNum, kept, seeds);
+        _analysedBySegment[segNum] = analysed;
         RenderSegment(segNum, bytes, analysed);
         DumpSegmentStrings(segNum, bytes);
         EmitSegmentFooter(segNum);
@@ -431,15 +425,15 @@ public sealed class NeDecoderService
         return entryPoints;
     }
 
-    private (IReadOnlyList<DecodedInstruction> instructions, HashSet<int> jumpTableBytes)
+    private (IReadOnlyList<ManagedInstructionDescriptor> instructions, HashSet<int> jumpTableBytes)
         RunAnalysisLoop(byte[] bytes, SortedSet<int> seeds, int segNum)
     {
-        IReadOnlyList<DecodedInstruction> instrs = [];
+        IReadOnlyList<ManagedInstructionDescriptor> instrs = [];
         var jumpTableBytes = new HashSet<int>();
 
         for (var pass = 0; pass < MaxAnalysisPasses; pass++)
         {
-            (instrs, _) = DecodeBytes(bytes, [.. seeds]);
+            instrs = DecodeBytes(bytes, [.. seeds]);
 
             var reachable = RunRecursiveDescent(instrs, seeds, bytes, jumpTableBytes);
             var addedNew = DiscoverJumpTableTargets(
@@ -451,28 +445,25 @@ public sealed class NeDecoderService
         return (instrs, jumpTableBytes);
     }
 
-    private (IReadOnlyList<DecodedInstruction> instructions, SortedSet<int> entries)
+    private IReadOnlyList<ManagedInstructionDescriptor>
         DecodeBytes(byte[] bytes, int[] entryPoints)
     {
-        var opcodeMap = Is32Bit ? ExtendedOpcodeMap : OpcodeMap;
-        var state = Decoder.create(opcodeMap, InterruptMap, _mode);
-        var (list, _, _) = Decoder.runRecursive(state, bytes, entryPoints);
-        return (list, []);
+        var arch = Is32Bit ? IsaType.I386Protected : IsaType.I286Protected;
+        return FlowerDasmFactory.RunRecursive(InterruptMap, arch, entryPoints, bytes);
     }
-
+    
     private static HashSet<int> RunRecursiveDescent(
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         IEnumerable<int> seeds,
         byte[] bytes,
         HashSet<int> jumpTableBytes)
     {
-        var instructionAt = new Dictionary<int, DecodedInstruction>(instructions.Count);
+        var instructionAt = new Dictionary<int, ManagedInstructionDescriptor>(instructions.Count);
         foreach (var instr in instructions)
             instructionAt.TryAdd(instr.Offset, instr);
 
         var reachable = new HashSet<int>();
         var worklist = new Stack<int>();
-
         foreach (var seed in seeds) worklist.Push(seed);
 
         while (worklist.Count > 0)
@@ -483,14 +474,20 @@ public sealed class NeDecoderService
             if (!reachable.Add(offset)) continue;
             if (!instructionAt.TryGetValue(offset, out var instr)) continue;
 
-            if (instr.Flow.IsReturn || instr.Flow.IsTerminate || instr.Flow.IsHalt)
+            // Return / Trap means that the control flow ends, no fall-through
+            if (instr.Flow is ManagedFlowControl.Return or ManagedFlowControl.Trap)
                 continue;
 
             foreach (var target in instr.Targets)
-                if (target >= 0 && instructionAt.ContainsKey(target))
-                    worklist.Push(target);
+                if (target is ManagedDirectTarget dt)
+                {
+                    var t = (int)dt.Address;
+                    if (t >= 0 && instructionAt.ContainsKey(t))
+                        worklist.Push(t);
+                }
 
-            if (instr.Flow.IsIndirectJump || instr.Flow.IsJump || instr.Flow.IsIndirectJumpFar)
+            // Branch (or jump or indirect jump, far or not) meant there's no fall-through
+            if (instr.Flow == ManagedFlowControl.Branch)
                 continue;
 
             var next = offset + instr.Length;
@@ -511,7 +508,7 @@ public sealed class NeDecoderService
     }
 
     private static bool DiscoverJumpTableTargets(
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         HashSet<int> reachable,
         byte[] bytes,
         bool is32Bit,
@@ -520,19 +517,20 @@ public sealed class NeDecoderService
     {
         var ptrSize = is32Bit ? 4 : 2;
         var addedAny = false;
-
         var knownCodeOffsets = new SortedSet<int>(entryPoints);
         foreach (var off in reachable) knownCodeOffsets.Add(off);
 
         foreach (var instr in instructions)
         {
-            if (!reachable.Contains(instr.Offset)) continue;
-            if (!instr.Flow.IsIndirectJump) continue;
+            if (!reachable.Contains(instr.Offset)) 
+                continue;
+            if (instr.Flow != ManagedFlowControl.Branch) 
+                continue;
 
-            var memOp = instr.Operands.FirstOrDefault(o => o.Part is OperandPart.Mem);
-            if (memOp?.Part is not OperandPart.Mem mem) continue;
-
-            if (!TryExtractHexDisplacement(mem.Item, out var tableAddr)) continue;
+            var memOp = instr.Operands.OfType<ManagedMemoryOperand>().FirstOrDefault();
+            if (memOp is null) continue;
+            
+            if (!TryExtractHexDisplacement(memOp.Memory.RawText, out var tableAddr)) continue;
             if (tableAddr <= 0 || tableAddr + ptrSize > bytes.Length) continue;
 
             var upperBound = bytes.Length;
@@ -562,12 +560,11 @@ public sealed class NeDecoderService
 
             for (var b = tableAddr; b < pos; b++) jumpTableBytes.Add(b);
 
-            foreach (var t in localTargets)
-                if (entryPoints.Add(t))
-                {
-                    knownCodeOffsets.Add(t);
-                    addedAny = true;
-                }
+            foreach (var t in localTargets.Where(t => entryPoints.Add(t)))
+            {
+                knownCodeOffsets.Add(t);
+                addedAny = true;
+            }
         }
 
         return addedAny;
@@ -591,15 +588,18 @@ public sealed class NeDecoderService
             out displacement);
     }
 
-    private void BuildSegmentLocalLabels(int segNum, IReadOnlyList<DecodedInstruction> instructions)
+    private void BuildSegmentLocalLabels(
+        int segNum, IReadOnlyList<ManagedInstructionDescriptor> instructions)
     {
         var keptOffsets = new HashSet<int>(instructions.Select(i => i.Offset));
 
         foreach (var instr in instructions)
         {
-            var isFar = instr.Flow.IsIndirectCallFar || instr.Flow.IsIndirectJumpFar;
-            foreach (var target in instr.Targets)
+            var isFar = instr.Arch is ManagedIntelMeta { IsFar: true };
+            foreach (var targetRef in instr.Targets)
             {
+                if (targetRef is not ManagedDirectTarget dt) continue;
+                var target = (int)dt.Address;
                 if (target < 0) continue;
                 if (isFar && target == 0) continue;
                 if (!keptOffsets.Contains(target)) continue;
@@ -614,14 +614,15 @@ public sealed class NeDecoderService
 
         return;
 
-        string MakeLabel(DecodedInstruction instruction, int target)
+        static string MakeLabel(ManagedInstructionDescriptor instr, int target)
         {
-            if (instruction.Flow.IsIndirectCallFar)
-                return $"{ProcedurePrefix}_far_{target:X8}";
-            if (instruction.Flow.IsIndirectJumpFar)
-                return $"{LabelPrefix}_far_{target:X8}";
-
-            return $"{LabelPrefix}_0x{target:X8}";
+            var isFar = instr.Arch is ManagedIntelMeta { IsFar: true };
+            return isFar switch
+            {
+                true when instr.Flow == ManagedFlowControl.Call => $"{ProcedurePrefix}_far_{target:X8}",
+                true when instr.Flow == ManagedFlowControl.Branch => $"{LabelPrefix}_far_{target:X8}",
+                _ => $"{LabelPrefix}_0x{target:X8}"
+            };
         }
     }
 
@@ -641,13 +642,14 @@ public sealed class NeDecoderService
 
     private List<AnalysedInstruction> AnalyseInstructions(
         int segNum,
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         SortedSet<int> entrySet)
     {
         var callTargets = new HashSet<int>(
             instructions
-                .Where(i => i.Flow.Equals(FlowControl.Call))
-                .SelectMany(i => i.Targets));
+                .Where(i => i.Flow == ManagedFlowControl.Call)
+                .SelectMany(i => i.Targets.OfType<ManagedDirectTarget>())
+                .Select(t => (int)t.Address));
 
         var result = new List<AnalysedInstruction>(instructions.Count);
 
@@ -656,26 +658,22 @@ public sealed class NeDecoderService
             var label = ResolveLabel(segNum, instr.Offset);
             var instrFixups = CollectFixupsForRange(segNum, instr.Offset, instr.Length);
             var analysedOps = new List<AnalysedOperand>(instr.Operands.Length);
-
-            foreach (var op in instr.Operands)
-            {
-                var opFixup = FindFixupForOperand(instr.Offset, op, instrFixups);
-                var text = FormatOperandWithSubstitution(segNum, instr, op, opFixup);
-                analysedOps.Add(new AnalysedOperand(text));
-            }
+            analysedOps.AddRange(
+                from op in instr.Operands 
+                let opFixup = FindFixupForOperand(instr.Offset, op, instrFixups) 
+                select FormatOperandWithSubstitution(segNum, instr, op, opFixup) 
+                into text 
+                select new AnalysedOperand(text));
 
             result.Add(new AnalysedInstruction(
-                instr,
-                label,
+                instr, label,
                 entrySet.Contains(instr.Offset),
                 callTargets.Contains(instr.Offset),
-                analysedOps,
-                instrFixups));
+                analysedOps, instrFixups));
         }
 
         return result;
     }
-
     private List<FixupSite> CollectFixupsForRange(int segNum, int instrOffset, int instrLength)
     {
         var result = new List<FixupSite>();
@@ -697,51 +695,44 @@ public sealed class NeDecoderService
     }
 
     private static FixupSite? FindFixupForOperand(
-        int instrOffset, DecodedOperand op, IReadOnlyList<FixupSite> instrFixups)
+        int instrOffset, ManagedOperand op, IReadOnlyList<FixupSite> instrFixups)
     {
         if (op.BytesLength <= 0 || instrFixups.Count == 0) return null;
 
         var opStart = instrOffset + op.BytesOffset;
         var opEnd = opStart + op.BytesLength;
 
-        // Prefer fixup starting exactly at the operand start
         foreach (var f in instrFixups)
             if (f.Offset == opStart)
                 return f;
 
-        // Otherwise first overlap
-        return (
-            from f in instrFixups 
-            let fStart = f.Offset 
-            let fEnd = fStart + f.Size 
-            where fStart < opEnd && fEnd > opStart 
-            select f
-        ).FirstOrDefault();
+        return instrFixups.FirstOrDefault(f =>
+            f.Offset < opEnd && f.Offset + f.Size > opStart);
     }
 
     private string FormatOperandWithSubstitution(
-        int segNum, DecodedInstruction instr, DecodedOperand op, FixupSite? fixup)
+        int segNum, ManagedInstructionDescriptor instr,
+        ManagedOperand op, FixupSite? fixup)
     {
-        // Far operands need special care - combine seg from fixup with off from code
-        if (op.Part is OperandPart.Far far)
+        if (op is ManagedFarPointerOperand far)
             return FormatFarOperand(segNum, far, fixup);
 
         if (fixup is not null)
         {
-            return op.Part switch
+            return op switch
             {
-                OperandPart.Imm => fixup.Symbol,
-                OperandPart.SignedImm => fixup.Symbol,
-                OperandPart.Abs => $"[{fixup.Symbol}]",
-                OperandPart.Mem mem => ReplaceMemDisplacement(mem.Item, fixup.Symbol),
-                _ => FormatOperandPlain(instr, op)
+                ManagedImmediateOperand         => fixup.Symbol,
+                ManagedAbsoluteOperand          => $"[{fixup.Symbol}]",
+                ManagedMemoryOperand mem        => ReplaceMemDisplacement(mem.Memory.RawText, fixup.Symbol),
+                _                               => FormatOperandPlain(instr, op)
             };
         }
 
-        // Intra-segment branch/call target
-        if (instr.Targets.Count() == 1 && op.Part is OperandPart.Imm or OperandPart.SignedImm)
+        if (instr.Targets.Length == 1
+            && op is ManagedImmediateOperand
+            && instr.Targets[0] is ManagedDirectTarget dt)
         {
-            var target = instr.Targets[0];
+            var target = (int)dt.Address;
             if (target >= 0 && _localLabelAt.TryGetValue((segNum, target), out var localLabel))
                 return localLabel;
         }
@@ -755,10 +746,10 @@ public sealed class NeDecoderService
     ///   B) AddressType=3/11 (16:16 / 16:32): both from fixup record
     ///   C) AddressType=5/13 (just offset): offset from fixup, segment# from code bytes
     /// </summary>
-    private string FormatFarOperand(int segNum, OperandPart.Far far, FixupSite? fixup)
+    private string FormatFarOperand(int segNum, ManagedFarPointerOperand far, FixupSite? fixup)
     {
-        var codeSeg = unchecked((int)far.Item1);
-        var codeOffset = unchecked((int)far.Item2);
+        var codeSeg = (int)far.Segment;
+        var codeOffset = unchecked((int)far.Offset);
 
         if (fixup is null)
         {
@@ -796,9 +787,14 @@ public sealed class NeDecoderService
         return $"0x{targetSeg:X4}:{targetOff:X4}";
     }
 
-    private string FormatOperandPlain(DecodedInstruction instr, DecodedOperand op) =>
-        Decoder.formatOperandPart(_mode, instr.Offset, op.Part);
-
+    private string FormatOperandPlain(ManagedInstructionDescriptor instr, ManagedOperand op)
+    {
+        var arch = Is32Bit ? IsaType.I386Protected : IsaType.I286Protected;
+        
+        return OperandFormatting.FormatOperand(arch, instr.Offset, op); // <-- open FormatOperand
+        // formatOperand(IsaType, int, ManagedOperand);
+    }
+    
     private static string ReplaceMemDisplacement(string memText, string symbol)
     {
         var plus = memText.LastIndexOf('+');
@@ -874,24 +870,21 @@ public sealed class NeDecoderService
                         : $"{f.Symbol}+0x{f.Offset - instr.Offset:X}"))
                 : string.Empty;
 
-            var suffixComment = instr.Comment is not null && instr.Comment.Value.Length > 0
-                ? instr.Comment.Value
-                : string.Empty;
-
+            var suffixComment = !string.IsNullOrEmpty(instr.Comment) ? instr.Comment : string.Empty;
+            
             sb.AppendLine($"\t{fullText,-30} ; {segNum}:0x{instr.Offset:X4} {bytesStr}{suffixComment}{xrefComment}");
 
-            if (instr.Flow.IsReturn)
+            switch (instr.Flow)
             {
-                var ctx = currentProcName is not null ? $"{currentProcName} " : "previous ";
-                sb.AppendLine($"; returned back to {ctx}control flow");
-            }
-            else if (instr.Flow.IsTerminate)
-            {
-                sb.AppendLine($"; Terminated ({suffixComment})");
-            }
-            else if (instr.Flow.IsHalt)
-            {
-                sb.AppendLine("; System Halted");
+                case ManagedFlowControl.Return:
+                    sb.AppendLine($"; returned back to control flow");
+                    break;
+                case ManagedFlowControl.Trap when instr.Mnemonic.Contains("HLT"):
+                    sb.AppendLine("; System Halted");
+                    break;
+                case ManagedFlowControl.Trap:
+                    sb.AppendLine($"; Terminated ({suffixComment})");
+                    break;
             }
         }
 
@@ -1014,4 +1007,110 @@ public sealed class NeDecoderService
         _results.Add($"ENDS Segment_{segNum}");
         _results.Add("");
     }
+
+    /// <summary>
+    /// Numbers of code segments (.CODE) that were disassembled.
+    /// </summary>
+    public IReadOnlyList<int> GetCodeSegmentNumbers()
+        => _dump.Segments
+            .Where(s => s.Type == ".CODE")
+            .Select(s => (int)s.SegmentNumber)
+            .OrderBy(n => n)
+            .ToList();
+
+    /// <summary>
+    /// Structured result of the multi-pass disassembly for one code segment.
+    /// Mirrors the internal analysis NeDecoderService performs on the array of
+    /// instructions and the relocation/fixup records.
+    /// </summary>
+    public sealed class FlowInstruction
+    {
+        public int Segment { get; init; }
+        public int Offset { get; init; }
+        public int Length { get; init; }
+        public string? Label { get; init; }
+        public bool IsEntryPoint { get; init; }
+        public bool IsCallTarget { get; init; }
+        public bool IsReturn { get; init; }
+        public IReadOnlyList<FlowTarget> Targets { get; init; } = [];
+        public IReadOnlyList<FlowFixup> Fixups { get; init; } = [];
+    }
+
+    /// <summary>
+    /// Resolved fixup (relocation) site attached to an instruction.
+    /// </summary>
+    public sealed class FlowFixup
+    {
+        public string Symbol { get; init; } = string.Empty;
+        public int TargetSegment { get; init; } // 0 = unresolved / import
+        public int TargetOffset { get; init; }
+        public bool IsSelectorOnly { get; init; }
+        public int Size { get; init; }
+    }
+
+    /// <summary>
+    /// Returns the analysed instructions for a given code segment, in offset order.
+    /// Empty list when the segment was not decoded (e.g. no entry points).
+    /// </summary>
+    public IReadOnlyList<FlowInstruction> GetFlowInstructions(int segNum)
+    {
+        if (!_analysedBySegment.TryGetValue(segNum, out var analysed))
+            return [];
+
+        return analysed
+            .Select(a => new FlowInstruction
+            {
+                Segment = segNum,
+                Offset = a.Instr.Offset,
+                Length = a.Instr.Length,
+                Label = a.Label,
+                IsEntryPoint = a.IsEntryPoint,
+                IsCallTarget = a.IsCallTarget,
+                IsReturn = a.Instr.Flow == ManagedFlowControl.Return,
+                Targets = a.Instr.Targets.Select(MapTarget).ToList(),
+                Fixups = a.AllFixups
+                    .Select(f => new FlowFixup
+                    {
+                        Symbol = f.Symbol,
+                        TargetSegment = f.TargetSegment,
+                        TargetOffset = f.TargetOffset,
+                        IsSelectorOnly = f.IsSelectorOnly,
+                        Size = f.Size,
+                    })
+                    .ToList(),
+            })
+            .ToList();
+    }
+    
+    private static FlowTarget MapTarget(ManagedTargetReference t) => t switch
+    {
+        ManagedDirectTarget dt => new FlowTarget
+        {
+            Kind = FlowTargetKind.Direct,
+            Offset = unchecked((int)dt.Address)
+        },
+        ManagedRegisterTarget rt => new FlowTarget
+        {
+            Kind = FlowTargetKind.Register,
+            RegisterName = rt.RegisterName
+        },
+        ManagedMemoryTarget mt => new FlowTarget
+        {
+            Kind = FlowTargetKind.Memory,
+            MemoryText = mt.Memory.RawText
+        },
+        ManagedJumpTableTarget jt => new FlowTarget
+        {
+            Kind = FlowTargetKind.JumpTable,
+            TableAddress = jt.TableAddress
+        },
+        ManagedFarTarget ft => new FlowTarget
+        {
+            Kind = FlowTargetKind.FarAddress,
+            Segment = ft.Segment,
+            Offset = unchecked((int)ft.Offset)
+        },
+        _ => throw new InvalidOperationException(
+            $"Unexpected target type: {t.GetType().FullName}")
+    };
 }

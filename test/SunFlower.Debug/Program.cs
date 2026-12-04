@@ -9,7 +9,7 @@ class Program
     {
         //DecodeWindows9xExecutable();
         //DecodeOs2Executable();
-        DecodeElf32();
+        //DecodeElf32();
     }
 
     private static void DecodeOs2Executable()
@@ -45,7 +45,7 @@ class Program
         exports.Dump();
 
         var decoder = new PeDecoderService(dest, dump, imports, exports, relocs);
-        var strings = decoder.Disassemble();
+        var strings = decoder.GetProgramText();
         
         File.WriteAllLines(Path.Combine("D:\\", Path.GetFileNameWithoutExtension(dest)), strings);
     }

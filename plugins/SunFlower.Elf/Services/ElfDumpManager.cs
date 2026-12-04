@@ -1,4 +1,5 @@
 using System.Text;
+using Sunflower.Dasm;
 using SunFlower.Elf.Headers;
 using SunFlower.Elf.Models;
 
@@ -49,6 +50,8 @@ public class ElfDumpManager
 
     /// <summary> Decoded dynamic table entries (.dynamic). </summary>
     public ElfDynamicEntry[] DynamicEntries { get; private set; } = [];
+
+    // public IsaType TargetArchitecture { get; private set; }
 
     /// <summary> Raw bytes of .strtab (used by .symtab). </summary>
     private byte[] _symtabStringTable = [];

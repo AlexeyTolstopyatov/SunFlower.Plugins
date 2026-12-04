@@ -8,7 +8,6 @@ public class NeSegmentTableManager
     public List<SegmentModel> SegmentModels { get; } = [];
     // Segments and segment relocations fills correctly and are not NULL
     // redundant warning
-    
     #pragma warning disable
     public NeSegmentTableManager(BinaryReader reader, uint segtab, uint segcount, uint alignment)
     {
@@ -18,7 +17,6 @@ public class NeSegmentTableManager
     
     private void FillSegments(BinaryReader reader, uint segtab, uint segcount, uint alignment)
     {
-        List<NeSegmentInfo> segTable = [];
         reader.BaseStream.Position = segtab;
         
         for (var i = 0; i < segcount; i++)
@@ -31,7 +29,6 @@ public class NeSegmentTableManager
                 MinAllocation = reader.ReadUInt16()
             };
             
-            segTable.Add(segment);
             FillNeSegmentModel(ref segment, (uint)i + 1);
         }
         

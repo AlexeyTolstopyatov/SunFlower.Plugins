@@ -24,5 +24,5 @@ public class ElfDasmFlower : IFlower
         });
     }
 
-    public string Name => "Decode Executable Linkable";
+    public string Name => "ELF Try Disassemble Program Image";
 }

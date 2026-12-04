@@ -41,7 +41,7 @@ using Object = SunFlower.Le.Headers.Lx.Object;
 
 namespace SunFlower.Le;
 
-[Flower(FlowerTarget.Data)]
+[Flower(FlowerTarget.Data, "md")]
 [FlowerVersionContract(5, 0, 0)]
 public class Os2v2ExecutableFlower : IFlower
 {
@@ -176,11 +176,8 @@ public class Os2v2ExecutableFlower : IFlower
             ResidentNames = manager.ResidentNames;
             NonResidentNames = manager.NonResidentNames;
             ImportNames = manager.ImportRecords;
-            
-            // Populate XrefTable with code references, fixups, exports, and imports
-            var disassembler = new LxDecoderService(filePath, manager);
         });
     }
 
-    public string Name => "Dump IBM OS/2 Linear eXecutable";
+    public string Name => "LX Generate MDBook";
 }

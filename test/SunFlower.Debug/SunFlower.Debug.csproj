@@ -13,4 +13,13 @@
       <ProjectReference Include="..\..\plugins\SunFlower.Pe\SunFlower.Pe.csproj" />
     </ItemGroup>
 
+    <ItemGroup>
+      <Reference Include="Sunflower.Abstractions">
+        <HintPath>..\..\..\SunFlower\src\SunFlower.Client\bin\Debug\net8.0\SunFlower.Abstractions.dll</HintPath>
+      </Reference>
+      <Reference Include="Sunflower.Dasm">
+        <HintPath>..\..\..\SunFlower\src\Sunflower.Dasm\bin\Debug\net8.0\Sunflower.Dasm.dll</HintPath>
+      </Reference>
+    </ItemGroup>
+
 </Project>

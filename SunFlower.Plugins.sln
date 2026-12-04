@@ -20,6 +20,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SunFlower.Unix", "plugins\S
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SunFlower.Elf", "plugins\SunFlower.Elf\SunFlower.Elf.csproj", "{884FB6AC-4445-41A5-9281-B05D1CB17D74}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Sunflower.Graphix", "plugins\Sunflower.Graphix\Sunflower.Graphix.csproj", "{78E4C743-7CB5-42B4-BC26-4F7D9A58D0D1}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -34,6 +36,7 @@ Global
 		{3795A2A7-7BD7-4B2B-86A8-791DC2A6EB76} = {6A421144-3748-4BDF-A000-C58069AF63B8}
 		{F6FF1D47-632A-4268-BF77-E2E1E4534219} = {4BDF31BC-BAA3-42E2-8EF5-7ACE76E6007B}
 		{884FB6AC-4445-41A5-9281-B05D1CB17D74} = {4BDF31BC-BAA3-42E2-8EF5-7ACE76E6007B}
+		{78E4C743-7CB5-42B4-BC26-4F7D9A58D0D1} = {4BDF31BC-BAA3-42E2-8EF5-7ACE76E6007B}
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
 		{4508EA2B-B3DA-4349-AE9E-ABA4F4FFA52F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
@@ -68,5 +71,9 @@ Global
 		{884FB6AC-4445-41A5-9281-B05D1CB17D74}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{884FB6AC-4445-41A5-9281-B05D1CB17D74}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{884FB6AC-4445-41A5-9281-B05D1CB17D74}.Release|Any CPU.Build.0 = Release|Any CPU
+		{78E4C743-7CB5-42B4-BC26-4F7D9A58D0D1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{78E4C743-7CB5-42B4-BC26-4F7D9A58D0D1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{78E4C743-7CB5-42B4-BC26-4F7D9A58D0D1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{78E4C743-7CB5-42B4-BC26-4F7D9A58D0D1}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

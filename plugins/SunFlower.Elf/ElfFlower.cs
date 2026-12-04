@@ -14,7 +14,7 @@ using SunFlower.Elf.Services;
 
 namespace SunFlower.Elf;
 
-[Flower(FlowerTarget.Data)]
+[Flower(FlowerTarget.Data, "md")]
 [FlowerVersionContract(5, 0, 0)]
 public class ElfFlower : IFlower
 {
@@ -83,7 +83,7 @@ public class ElfFlower : IFlower
         DynamicEntries = dump.DynamicEntries;
     });
 
-    public string Name => "Dump Executable Linkable";
+    public string Name => "ELF Generate MDBook";
 }
 
 /// <summary> Simplified ELF header containment. </summary>

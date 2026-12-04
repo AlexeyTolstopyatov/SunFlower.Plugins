@@ -8,7 +8,7 @@ using SunFlower.Le.Services;
 
 namespace SunFlower.Le;
 
-[Flower(FlowerTarget.Code, "asm")]
+[Flower(FlowerTarget.Code, "x86")]
 [FlowerVersionContract(5, 0, 0)]
 public class LinearExecutableDasmFlower : IFlower
 {
@@ -27,5 +27,5 @@ public class LinearExecutableDasmFlower : IFlower
         });
     }
     
-    public string Name => "Decode MS OS/2 Linear Executable (i386)";
+    public string Name => "LE Try Disassemble MS OS/2 Image";
 }

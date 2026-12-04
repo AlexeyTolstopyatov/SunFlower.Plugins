@@ -36,7 +36,7 @@ using Object = SunFlower.Le.Headers.Le.Object;
 
 namespace SunFlower.Le;
 
-[Flower(FlowerTarget.Data)]
+[Flower(FlowerTarget.Data, "md")]
 [FlowerVersionContract(5, 0, 0)]
 public class LinearExecutableFlower : IFlower
 {
@@ -202,5 +202,5 @@ public class LinearExecutableFlower : IFlower
         });
     }
 
-    public string Name => "Dump MS OS/2 Linear Executable";
+    public string Name => "LE Generate MDBook";
 }

@@ -14,13 +14,15 @@
 
 using System.Globalization;
 using System.Text;
-using Sunflower.Dasm.Intel.Core;
+using Sunflower.Dasm;
+using Sunflower.Dasm.Managed;
 using SunFlower.Le.Headers;
 
 namespace SunFlower.Le.Services;
 
 public abstract class DecoderServiceBase
 {
+    private readonly string _dosProgramInterruptsMapPath = Path.Combine(AppContext.BaseDirectory, "Interrupts", "dos.json");
     /// <summary>
     /// Resolved fixup site. Carries enough info so that far operands can
     /// combine "object from fixup" with "offset from code" (classic
@@ -55,7 +57,7 @@ public abstract class DecoderServiceBase
     private sealed record AnalysedOperand(string Text, FixupSite? Fixup);
 
     private sealed record AnalysedInstruction(
-        DecodedInstruction Instr,
+        ManagedInstructionDescriptor Instr,
         string? Label,
         bool IsEntryPoint,
         bool IsCallTarget,
@@ -118,14 +120,10 @@ public abstract class DecoderServiceBase
 
     public string[] Disassemble()
     {
-        var moduleName = DumpResidentNames.Length > 0
-            ? DumpResidentNames[0].String
-            : "<unknown_module>";
-
         Results.AddRange([
             ";",
             $";     This file is **generated** at {DateTime.UtcNow.ToString(CultureInfo.InvariantCulture)}UTC",
-            $"; DOS Interrupt map:     {File.Exists(DecoderBridge.DosProgramInterruptsMapPath)}",
+            $"; DOS Interrupt map:     {File.Exists(_dosProgramInterruptsMapPath)}",
             $"; Runtime Import Fixups: {DumpImportRecords.Length}",
             $"; Entry Points:          {DumpEntryBundles.SelectMany(x => x.Entries).Count()}",
             $"; Total Fixup Records:   {DumpFixupRecords.Length}",
@@ -282,49 +280,55 @@ public abstract class DecoderServiceBase
     /// Operates in the object's local offset space (same as Targets / fixups / bundles).
     /// </summary>
     private static HashSet<int> RunRecursiveDescent(
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         IEnumerable<int> seeds,
         byte[] bytes,
         HashSet<int> jumpTableBytes)
     {
-        var instructionAt = new Dictionary<int, DecodedInstruction>(instructions.Count);
+        var instructionAt = new Dictionary<int, ManagedInstructionDescriptor>(instructions.Count);
         foreach (var instr in instructions)
             instructionAt.TryAdd(instr.Offset, instr);
-        
+
         var reachable = new HashSet<int>();
         var worklist = new Stack<int>();
-        
+
         foreach (var seed in seeds)
             worklist.Push(seed);
+
         while (worklist.Count > 0)
         {
             var offset = worklist.Pop();
-            if (jumpTableBytes.Contains(offset)) continue;
-            if (IsZeroPadding(bytes, offset)) continue;
-            if (!reachable.Add(offset)) continue;
-            if (!instructionAt.TryGetValue(offset, out var instr)) continue;
-            if (instr.Flow.IsReturn || instr.Flow.IsTerminate || instr.Flow.IsHalt)
+            if (jumpTableBytes.Contains(offset)) 
                 continue;
-            foreach (var target in instr.Targets)
+            
+            if (IsZeroPadding(bytes, offset)) 
+                continue;
+            
+            if (!reachable.Add(offset)) 
+                continue;
+            
+            if (!instructionAt.TryGetValue(offset, out var instr)) 
+                continue;
+
+            if (instr.Flow is ManagedFlowControl.Return or ManagedFlowControl.Trap)
+                continue;
+
+            foreach (var dt in instr.Targets.OfType<ManagedDirectTarget>())
             {
-                if (target < 0) continue;
-                if (instructionAt.ContainsKey(target))
+                var target = unchecked((int)dt.Address);
+                if (target >= 0 && instructionAt.ContainsKey(target))
                     worklist.Push(target);
             }
-            if (IsUnconditionalBranch(instr))
+
+            if (instr.Flow == ManagedFlowControl.Branch)
                 continue;
+
             var next = offset + instr.Length;
             if (instructionAt.ContainsKey(next))
                 worklist.Push(next);
         }
+
         return reachable;
-    }
-
-    private static bool IsUnconditionalBranch(DecodedInstruction instr)
-    {
-        var m = instr.Flow.IsIndirectJump || instr.Flow.IsJump || instr.Flow.IsIndirectJumpFar;
-
-        return m;
     }
 
     protected static bool IsCodePointerAddressType(FixupAddressType type) =>
@@ -438,7 +442,7 @@ public abstract class DecoderServiceBase
             .ToArray();
 
         // Pass #4: local labels
-        BuildObjectLocalLabels(objectNumber, kept);
+        BuildObjectLocalLabels(objectNumber, is32Bit, kept);
 
         var prologues = CountAddedPrologues(bytes, seeds, isExecutable);
         EmitObjectHeader(objectNumber, suggestedName, rawObj, is32Bit,
@@ -448,16 +452,12 @@ public abstract class DecoderServiceBase
             Results.Add($"; Filtered:    {allInstructions.Count - kept.Length} unreachable instructions removed");
 
         // Pass #5: render
-        var analysed = AnalyseInstructions(objectNumber, kept, bridgeEntries, ModeOf(is32Bit));
+        var analysed = AnalyseInstructions(objectNumber, kept, bridgeEntries,
+            is32Bit ? IsaType.I686Protected : IsaType.I286Protected);
+        
         RenderObject(objectNumber, bytes, is32Bit, analysed);
         DumpObjectStrings(objectNumber, bytes);
         EmitObjectFooter(objectNumber);
-
-        return;
-
-        ProcessorMode ModeOf(bool o) => o 
-            ? ProcessorMode.I386 
-            : ProcessorMode.I286;
     }
 
     private void EmitObjectHeader(int objectNumber, string name, FileObject obj, bool is32Bit, int exportCount,
@@ -515,49 +515,51 @@ public abstract class DecoderServiceBase
     /// Registers local labels for every branch/call target inside this object.
     /// Export names take priority and are not overwritten.
     /// Only labels for kept (reachable) instructions are registered.
+    /// Hex width is derived from the object's bitness (USE16/USE32), not
+    /// from instruction length — a 16-bit JMP SHORT is still a 16-bit target,
+    /// and a 32-bit JCC with 0x66 prefix is still a 32-bit target.
     /// </summary>
-    private void BuildObjectLocalLabels(int objectNumber, IReadOnlyList<DecodedInstruction> instructions)
+    private void BuildObjectLocalLabels(
+        int objectNumber,
+        bool is32Bit,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions)
     {
         var keptOffsets = new HashSet<int>(instructions.Select(i => i.Offset));
+        var hexWidth = is32Bit ? 8 : 4;
 
         foreach (var instr in instructions)
         {
-            var isFar = instr.Flow.IsIndirectCallFar || instr.Flow.IsIndirectJumpFar;
-            foreach (var target in instr.Targets)
+            var isFar = instr.Arch is ManagedIntelMeta { IsFar: true };
+            var isFarCall = isFar && instr.Flow == ManagedFlowControl.Call;
+            var isFarJump = isFar && instr.Flow == ManagedFlowControl.Branch;
+
+            foreach (var dt in instr.Targets.OfType<ManagedDirectTarget>())
             {
-                if (target < 0) continue;
+                var target = unchecked((int)dt.Address);
+
                 // Skip phantom "segment-placeholder" targets produced by 9A xx xx 00 00
+                // where the selector half is a fixup placeholder.
                 if (isFar && target == 0) continue;
-                if (!keptOffsets.Contains(target)) continue;
+
+                if (target < 0 || !keptOffsets.Contains(target)) 
+                    continue;
 
                 var key = (objectNumber, target);
-                if (ExportAt.ContainsKey(key)) continue;
-                if (_localLabelAt.ContainsKey(key)) continue;
+                
+                if (ExportAt.ContainsKey(key)) 
+                    continue;
+                
+                if (_localLabelAt.ContainsKey(key)) 
+                    continue;
 
-                _localLabelAt[key] = GetLabel(instr, target);
+                _localLabelAt[key] = isFarCall
+                    ? $"{ProcedurePrefix}_far_0x{objectNumber:X4}" + target.ToString($"X{hexWidth}")
+                    : isFarJump
+                    ? $"{LabelPrefix}_far_0x{objectNumber:X4}" + target.ToString($"X{hexWidth}")
+                    : $"{LabelPrefix}_0x" + target.ToString($"X{hexWidth}");
             }
-        }
-
-        string GetLabel(DecodedInstruction instruction, int target)
-        {
-            if (instruction.Flow.IsIndirectCallFar)
-                return $"{ProcedurePrefix}_far_0x{objectNumber:X4}{target:X4}";
-            if (instruction.Flow.IsIndirectJumpFar)
-                return $"{LabelPrefix}_far_0x{objectNumber:X4}:{target:X4}";
-            switch (instruction.Flow.IsJump)
-            {
-                case true when instruction.Bytes.Length < 4:
-                    return $"{LabelPrefix}_0x{target:X4}";
-                case true when instruction.Bytes.Length >= 4:
-                    return $"{LabelPrefix}_0x{target:X8}";
-            }
-
-            var operandSize = instruction.Bytes.Length >= 4 ? 8 : 4;
-
-            return $"{LabelPrefix}_0x" + target.ToString($"X{operandSize}");
         }
     }
-
     private void DumpObjectStrings(int objNumber, byte[] bytes)
     {
         if (!DumpStrings) return;
@@ -570,20 +572,7 @@ public abstract class DecoderServiceBase
         foreach (var (offset, text) in strings)
             Results.Add($"\tDB {"\"" + text + "\"",-40} ; {objNumber}:0x{offset:X4} len={text.Length} bytes");
     }
-
-    private void EmitObjectHeader(int objectNumber, string name, FileObject obj, string modeLabel, int exportCount,
-        int prologCount, int followed)
-    {
-        Results.Add(";");
-        Results.Add($";         Object#{objectNumber} ({name}");
-        Results.Add($"; Starts from  {obj.PageMapIndex} page (uses {obj.PageMapEntries} pages)");
-        Results.Add($"; Followed:    {followed}");
-        Results.Add($"; Mode:        {modeLabel}");
-        Results.Add($"; Export:      {exportCount} module exports");
-        Results.Add($"; Prologues:   {prologCount}");
-        Results.Add(";");
-    }
-
+    
     private SortedSet<int> CollectEntryPoints(int objectNumber, byte[] bytes)
     {
         var entryPoints = new SortedSet<int>();
@@ -618,34 +607,33 @@ public abstract class DecoderServiceBase
 
         return DataObjectExtension
             .FindProcedurePrologues(bytes)
-            .Count(prologue => entryPoints.Add(prologue));
+            .Count(entryPoints.Add);
     }
 
-    private (IReadOnlyList<DecodedInstruction> instructions, SortedSet<int> entrySet, HashSet<int> jumpTableBytes)
+    private (IReadOnlyList<ManagedInstructionDescriptor> instructions,
+        SortedSet<int> entrySet,
+        HashSet<int> jumpTableBytes)
         RunAnalysisLoop(byte[] bytes, SortedSet<int> entryPoints, bool is32Bit)
     {
-        IReadOnlyList<DecodedInstruction> instrs = [];
+        var arch = is32Bit ? IsaType.I686Protected : IsaType.I286Protected;
+
+        IReadOnlyList<ManagedInstructionDescriptor> instrs = [];
         SortedSet<int> entries = [];
         var jumpTableBytes = new HashSet<int>();
 
         for (var pass = 0; pass < LeMaxAnalysisPasses; pass++)
         {
-            (instrs, _, entries) = is32Bit
-                ? DecoderBridge.Decode32(bytes, [.. entryPoints])
-                : DecoderBridge.Decode16(bytes, [.. entryPoints]);
+            instrs = FlowerDasmFactory.RunRecursive(_dosProgramInterruptsMapPath, arch, [.. entryPoints], bytes);
+
+            // entries are exactly seeds, which were caught by the instruction bound
+            var decodedOffsets = new HashSet<int>(instrs.Select(i => i.Offset));
+            entries = new SortedSet<int>(entryPoints.Where(decodedOffsets.Contains));
 
             var reachable = RunRecursiveDescent(instrs, entryPoints, bytes, jumpTableBytes);
             var addedNewTargets = DiscoverJumpTableTargets(
-                instrs, 
-                reachable, 
-                bytes, 
-                is32Bit, 
-                entryPoints, 
-                jumpTableBytes
-            );
+                instrs, reachable, bytes, is32Bit, entryPoints, jumpTableBytes);
 
-            if (!addedNewTargets)
-                break;
+            if (!addedNewTargets) break;
         }
 
         return (instrs, entries, jumpTableBytes);
@@ -659,7 +647,7 @@ public abstract class DecoderServiceBase
     }
 
     private static bool DiscoverJumpTableTargets(
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         HashSet<int> reachable,
         byte[] bytes,
         bool is32Bit,
@@ -670,18 +658,18 @@ public abstract class DecoderServiceBase
         var addedAny = false;
         var knownCodeOffsets = new SortedSet<int>(entryPoints);
         
-        foreach (var off in reachable)
-            knownCodeOffsets.Add(off);
+        foreach (var off in reachable) knownCodeOffsets.Add(off);
 
         foreach (var instr in instructions)
         {
             if (!reachable.Contains(instr.Offset)) continue;
-            if (!instr.Flow.IsIndirectJump) continue;
+            if (instr.Flow != ManagedFlowControl.Branch) continue;
 
-            var memOp = instr.Operands.FirstOrDefault(o => o.Part is OperandPart.Mem);
-            if (memOp?.Part is not OperandPart.Mem mem) continue;
+            var memOp = instr.Operands.OfType<ManagedMemoryOperand>().FirstOrDefault();
+            if (memOp is null) continue;
 
-            if (!TryExtractHexDisplacement(mem.Item, out var tableAddr)) continue;
+            if (!TryExtractHexDisplacement(memOp.Memory.RawText, out var tableAddr)) continue;
+            
             if (tableAddr <= 0 || tableAddr + ptrSize > bytes.Length) continue;
 
             var upperBound = bytes.Length;
@@ -713,13 +701,10 @@ public abstract class DecoderServiceBase
             for (var b = tableAddr; b < pos; b++)
                 jumpTableBytes.Add(b);
 
-            foreach (var t in localTargets)
+            foreach (var t in localTargets.Where(entryPoints.Add))
             {
-                if (entryPoints.Add(t))
-                {
-                    knownCodeOffsets.Add(t);
-                    addedAny = true;
-                }
+                knownCodeOffsets.Add(t);
+                addedAny = true;
             }
         }
 
@@ -738,7 +723,7 @@ public abstract class DecoderServiceBase
             end++;
 
         if (end == start) return false;
-        return int.TryParse(memText[start..end], System.Globalization.NumberStyles.HexNumber, null, out displacement);
+        return int.TryParse(memText[start..end], NumberStyles.HexNumber, null, out displacement);
     }
     private void SeedFixupTargetsForObject(int objNumber, byte[] bytes, SortedSet<int> entryPoints)
     {
@@ -751,15 +736,16 @@ public abstract class DecoderServiceBase
 
     private IReadOnlyList<AnalysedInstruction> AnalyseInstructions(
         int objNumber,
-        IReadOnlyList<DecodedInstruction> instructions,
+        IReadOnlyList<ManagedInstructionDescriptor> instructions,
         SortedSet<int> entrySet,
-        ProcessorMode mode)
+        IsaType arch)
     {
         var callTargets = new HashSet<int>(
             instructions
-                .Where(i => i.Flow.Equals(FlowControl.Call))
-                .SelectMany(i => i.Targets));
-
+                .Where(i => i.Flow == ManagedFlowControl.Call)
+                .SelectMany(i => i.Targets.OfType<ManagedDirectTarget>())
+                .Select(t => unchecked((int)t.Address)));
+        
         var result = new List<AnalysedInstruction>(instructions.Count);
 
         foreach (var instr in instructions)
@@ -767,13 +753,13 @@ public abstract class DecoderServiceBase
             var label = ResolveLabel(objNumber, instr.Offset);
             var instrFixups = CollectFixupsForRange(objNumber, instr.Offset, instr.Length);
             var analysedOps = new List<AnalysedOperand>(instr.Operands.Length);
-
-            foreach (var op in instr.Operands)
-            {
-                var opFixup = FindFixupForOperand(objNumber, instr.Offset, op, instrFixups);
-                var text = FormatOperandWithSubstitution(objNumber, instr, op, opFixup, mode);
-                analysedOps.Add(new AnalysedOperand(text, opFixup));
-            }
+            
+            analysedOps.AddRange(
+                from op in instr.Operands 
+                let opFixup = FindFixupForOperand(instr.Offset, op, instrFixups) 
+                let text = FormatOperandWithSubstitution(objNumber, instr, op, opFixup, arch) 
+                select new AnalysedOperand(text, opFixup)
+            );
 
             result.Add(new AnalysedInstruction(
                 Instr: instr,
@@ -822,8 +808,7 @@ public abstract class DecoderServiceBase
         return result;
     }
 
-    private static FixupSite? FindFixupForOperand(
-        int obj, int instrOffset, DecodedOperand op, IReadOnlyList<FixupSite> instrFixups)
+    private static FixupSite? FindFixupForOperand(int instrOffset, ManagedOperand op, IReadOnlyList<FixupSite> instrFixups)
     {
         if (op.BytesLength <= 0 || instrFixups.Count == 0) return null;
 
@@ -847,41 +832,49 @@ public abstract class DecoderServiceBase
 
     private string FormatOperandWithSubstitution(
         int objNumber,
-        DecodedInstruction instr,
-        DecodedOperand op,
+        ManagedInstructionDescriptor instr,
+        ManagedOperand op,
         FixupSite? fixup,
-        ProcessorMode mode)
+        IsaType arch)
     {
         // Far pointer needs special handling: combine object from fixup
         // with offset from code bytes when the fixup only patches the selector.
-        if (op.Part is OperandPart.Far far)
+        if (op is ManagedFarPointerOperand far)
             return FormatFarOperand(objNumber, far, fixup);
 
-        // Non-far fixup substitution
+        // Non-far fixup substitution.
         if (fixup is not null)
         {
-            return op.Part switch
+            return op switch
             {
-                OperandPart.Imm => fixup.Symbol,
-                OperandPart.SignedImm => fixup.Symbol,
-                OperandPart.Abs => $"[{fixup.Symbol}]",
-                OperandPart.Mem mem => ReplaceMemDisplacement(mem.Item, fixup.Symbol),
-                _ => FormatOperandPlain(instr, op, mode)
+                ManagedImmediateOperand     => fixup.Symbol,
+                ManagedAbsoluteOperand      => $"[{fixup.Symbol}]",
+                ManagedMemoryOperand mem    => ReplaceMemDisplacement(mem.Memory.RawText, fixup.Symbol),
+                _                           => FormatOperandPlain(instr, op, arch),
             };
         }
 
         // Intra-object branch/call target
-        if (instr.Targets.Count() == 1 && op.Part is OperandPart.Imm or OperandPart.SignedImm)
+        // The decoder produces:
+        //   - ManagedRelativeOperand for Jb/Jz (rel8/rel16/rel32 forms)
+        //   - ManagedImmediateOperand for Iz/Iv when the opcode JSON uses
+        //     absolute tokens for jumps (e.g. legacy NE/LE tables)
+        // Both cases are covered; the target offset itself is always taken
+        // from instr.Targets, which is authoritative.
+        if (instr.Targets.Length == 1
+            && instr.Targets[0] is ManagedDirectTarget dt
+            && op is ManagedRelativeOperand or ManagedImmediateOperand)
         {
-            var target = instr.Targets[0];
-            if (target >= 0
-                && _localLabelAt.TryGetValue((objNumber, target), out var localLabel))
-                return localLabel;
+            var target = unchecked((int)dt.Address);
+            if (target >= 0)
+            {
+                var label = ResolveLabel(objNumber, target);
+                if (label is not null) return label;
+            }
         }
 
-        return FormatOperandPlain(instr, op, mode);
+        return FormatOperandPlain(instr, op, arch);
     }
-
     /// <summary>
     /// Resolves a far operand to a readable target.
     /// Handles two linker patterns:
@@ -891,47 +884,48 @@ public abstract class DecoderServiceBase
     ///      -> real offset from fixup (+ additive), real object from fixup
     /// </summary>
     private string FormatFarOperand(
-        int objNumber, OperandPart.Far far, FixupSite? fixup)
+        int objNumber, ManagedFarPointerOperand far, FixupSite? fixup)
     {
-        var codeOffset = unchecked((int)far.Item2);
+        var codeOffset = unchecked((int)far.Offset);
+        var segment = far.Segment;
 
         if (fixup is null)
         {
             if (ExportAt.TryGetValue((objNumber, codeOffset), out var bare))
                 return bare;
+            
+            // ReSharper disable once ConvertIfStatementToReturnStatement
             if (FixupAt.TryGetValue((objNumber, codeOffset), out var nested))
                 return nested.Symbol;
-            return $"0x{codeOffset:X4}";
+            
+            return $"0x{segment:X4}:{codeOffset:X4}";
         }
 
         if (fixup.TargetObjNum == 0)
-            return fixup.Symbol; // !!!
-        
+            return fixup.Symbol;
+
         var additive = (int)(fixup.Additive ?? 0);
         int targetObj, targetOff;
 
         if (fixup.IsSelectorOnly)
         {
-            // Pattern A: selector is a placeholder, offset is real
             targetObj = fixup.TargetObjNum;
             targetOff = codeOffset + additive;
         }
         else
         {
-            // Pattern B: offset comes from the fixup (plus additive)
             targetObj = fixup.TargetObjNum;
             targetOff = (int)fixup.TargetOffset + additive;
         }
-
-        if (ExportAt.TryGetValue((targetObj, targetOff), out var name))
-            return name;
         
-        
-        return $"0x{targetObj:X4}{targetOff:X4}";
+        return ExportAt.TryGetValue((targetObj, targetOff), out var name) 
+            ? name 
+            : $"0x{targetObj:X4}:{targetOff:X4}";
     }
 
-    private static string FormatOperandPlain(DecodedInstruction instr, DecodedOperand op, ProcessorMode mode) =>
-        DecoderBridge.FormatOperandPart(mode, instr.Offset, op);
+    private static string FormatOperandPlain(
+        ManagedInstructionDescriptor instr, ManagedOperand op, IsaType arch) =>
+        OperandFormatting.FormatOperand(arch, instr.Offset, op);
 
     private static string ReplaceMemDisplacement(string memText, string symbol)
     {
@@ -1018,30 +1012,25 @@ public abstract class DecoderServiceBase
                         : $"{f.Symbol}+0x{f.ObjOff - instr.Offset:X}"))
                 : string.Empty;
 
-            var suffixComment = instr.Comment is not null && instr.Comment.Value.Length > 0
-                ? instr.Comment.Value
+            var suffixComment = !string.IsNullOrEmpty(instr.Comment) 
+                ? instr.Comment 
                 : string.Empty;
-
+            
             sb.AppendLine($"\t{fullText,-30} ; {objNumber}:0x{instr.Offset:X4} {bytesStr}{suffixComment}{xrefComment}");
 
-            if (instr.Flow.IsReturn)
+            if (instr.Flow == ManagedFlowControl.Return)
             {
-                var callerContext = currentProcName is not null
-                    ? $"{currentProcName} "
-                    : "previous ";
-                sb.AppendLine($"; returned back to {callerContext}control flow");
+                var ctx = currentProcName is not null ? $"{currentProcName} " : "previous ";
+                sb.AppendLine($"; returned back to {ctx}control flow");
             }
-            else if (instr.Flow.IsTerminate)
+            else if (instr.Flow == ManagedFlowControl.Trap)
             {
-                sb.AppendLine($"; Terminated ({suffixComment})");
-            }
-            else if (instr.Flow.IsHalt)
-            {
-                sb.AppendLine("; System Halted");
+                sb.AppendLine(instr.Mnemonic.Contains("HLT", StringComparison.OrdinalIgnoreCase)
+                    ? "; System Halted"
+                    : "; Terminated");
             }
         }
 
-        // Закрываем последнюю процедуру в объекте перед хвостом данных или ENDS
         if (currentProcName is not null)
         {
             sb.AppendLine($"{currentProcName} ENDP");

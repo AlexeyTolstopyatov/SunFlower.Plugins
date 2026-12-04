@@ -1,36 +1,41 @@
 // CoffeeLake (C) 2026-*
 //
-// PE i386 bridge over Sunflower.Dasm.
+// PE i386/amd64 bridge over Sunflower.Dasm.
+// Uses the public FlowerDasmFactory API instead of the internal Intel backend.
 // Mirrors SunFlower.Le.Services.DecoderBridge but stays inside the PE plugin
 // so the PE decoder does not pull the whole LE/LX stack.
 
-using Sunflower.Dasm.Intel.Core;
-using Decoder = Sunflower.Dasm.Intel.Core.Decoder;
+using Sunflower.Dasm;
+using Sunflower.Dasm.Managed;
 
 namespace SunFlower.Pe.Services;
 
-using DecodeResult = (IReadOnlyList<DecodedInstruction> instrs, byte[] status, SortedSet<int> entries);
+using DecodeResult = (IReadOnlyList<ManagedInstructionDescriptor> instrs, byte[] status, SortedSet<int> entries);
 
 public static class PeDecoderBridge
 {
     private static DecodeResult Decode32(byte[] bytes, int[] entries)
     {
-        var opcodeMap = Path.Combine(AppContext.BaseDirectory, "opcodes386.json");
-        var dosApi = Path.Combine(AppContext.BaseDirectory, "dos.json");
+        var opcodeMap = Path.Combine(AppContext.BaseDirectory, "Intel", "opcodes386.json");
+        var dosApi = Path.Combine(AppContext.BaseDirectory, "Interrupt", "dos.json");
 
-        var state = Decoder.create(opcodeMap, dosApi, ProcessorMode.I386);
-        var (list, _, entrySet) = Decoder.runRecursive(state, bytes, entries);
-        return (list, [], new SortedSet<int>(entrySet));
+        var list = FlowerDasmFactory.RunRecursiveWith(opcodeMap, dosApi, IsaType.I686Protected, entries, bytes);
+        var entriesSet = new SortedSet<int>(list
+            .SelectMany(i => i.Targets.OfType<ManagedDirectTarget>())
+            .Select(t => (int)t.Address));
+        return (list, [], entriesSet);
     }
 
     private static DecodeResult Decode64(byte[] bytes, int[] entries)
     {
-        var opcodeMap = Path.Combine(AppContext.BaseDirectory, "opcodes8664.json");
-        var dosApi = Path.Combine(AppContext.BaseDirectory, "dos.json");
+        var opcodeMap = Path.Combine(AppContext.BaseDirectory, "Intel", "opcodes8664.json");
+        var dosApi = Path.Combine(AppContext.BaseDirectory, "Interrupt", "dos.json");
 
-        var state = Decoder.create(opcodeMap, dosApi, ProcessorMode.AMD64);
-        var (list, _, entrySet) = Decoder.runRecursive(state, bytes, entries);
-        return (list, [], new SortedSet<int>(entrySet));
+        var list = FlowerDasmFactory.RunRecursiveWith(opcodeMap, dosApi, IsaType.Amd64, entries, bytes);
+        var entriesSet = new SortedSet<int>(list
+            .SelectMany(i => i.Targets.OfType<ManagedDirectTarget>())
+            .Select(t => (int)t.Address));
+        return (list, [], entriesSet);
     }
 
     /// <summary>
@@ -38,10 +43,7 @@ public static class PeDecoderBridge
     /// </summary>
     /// <param name="bytes">Bytes selection which will be decoded</param>
     /// <param name="entries">Possible offsets which will be accepted as entry points</param>
-    /// <param name="is64Bit">TODO: Decoder API enum </param>
+    /// <param name="is64Bit">Target mode selector</param>
     public static DecodeResult Decode(byte[] bytes, int[] entries, bool is64Bit) =>
         is64Bit ? Decode64(bytes, entries) : Decode32(bytes, entries);
-
-    public static string FormatOperandPart(ProcessorMode mode, int instrOffset, DecodedOperand op) =>
-        Decoder.formatOperandPart(mode, instrOffset, op.Part);
 }

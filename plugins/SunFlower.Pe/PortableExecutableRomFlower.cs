@@ -20,7 +20,7 @@ using SunFlower.Pe.Services;
 namespace SunFlower.Pe;
 
 [FlowerVersionContract(5, 0, 0)]
-[Flower(FlowerTarget.Data)]
+[Flower(FlowerTarget.Data, "md")]
 public class PortableExecutableRomFlower : IFlower
 {
     [Seed(
@@ -47,11 +47,8 @@ public class PortableExecutableRomFlower : IFlower
     public PeSection[] Sections { get; set; } = [];
 
 
-    public Task CreateAsync(string filePath) => Task.Run(() =>
-    {
-        var dump = new PeDumpManager(filePath);
-        
-    });
+    public Task CreateAsync(string filePath) => Task.Run(() => 
+        throw new NotImplementedException("This plugin is under construction!"));
 
-    public string Name => "Portable Executable ROM Dump";
+    public string Name => "$PE ROM Generate MDBook";
 }
