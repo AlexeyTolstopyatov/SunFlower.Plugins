@@ -8,10 +8,10 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-using SunFlower.Pe.Headers;
-using SunFlower.Pe.Models;
+using Sunflower.Pe.Headers;
+using Sunflower.Pe.Models;
 
-namespace SunFlower.Pe.Services;
+namespace Sunflower.Pe.Services;
 
 public class RichManager : UnsafeManager
 {

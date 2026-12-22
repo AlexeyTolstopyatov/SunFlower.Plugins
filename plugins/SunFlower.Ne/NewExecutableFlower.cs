@@ -6,12 +6,12 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 //
-using SunFlower.Abstractions;
-using SunFlower.Ne.Headers;
-using SunFlower.Ne.Models;
-using SunFlower.Ne.Services;
+using Sunflower.Abstractions;
+using Sunflower.Ne.Headers;
+using Sunflower.Ne.Models;
+using Sunflower.Ne.Services;
 
-namespace SunFlower.Ne;
+namespace Sunflower.Ne;
 
 [Flower(FlowerTarget.Data)]
 [FlowerVersionContract(5, 0, 0)]
@@ -31,6 +31,7 @@ public class NewExecutableFlower : IFlower
                      "code and data segments which will be loaded in memory\r\n"
     )]
     public SegmentModel[] Segments { get; private set; } = [];
+    
     [Seed(
         name: "Entry Table",
         description: "This table contains bundles of entry-point definitions.\r\n" +
@@ -38,7 +39,7 @@ public class NewExecutableFlower : IFlower
                      "The entry table is accessed by an ordinal value.\r\n"
     )]
     public EntryTableModel[] Entries { get; private set; } = [];
-    
+   
     [Seed(
         name: "Resident Names",
         description: "The resident-name table follows the resource table, \r\n" +
@@ -66,10 +67,12 @@ public class NewExecutableFlower : IFlower
 
         Header = manager.NeHeader;
         Segments = manager.Segments.ToArray();
+        
         Entries = manager.EntryBundles
             .SelectMany(x => x.EntryPoints)
             .Where(x => x.Type != "Unused")
             .ToArray();
+        
         ResidentNames = manager.ResidentNames.ToArray();
         NonResidentNames = manager.NonResidentNames.ToArray();
         Imports = manager.ImportModels
@@ -77,5 +80,5 @@ public class NewExecutableFlower : IFlower
             .ToArray();
     });
     
-    public string Name => "Dump New Executable (NE)";
+    public string Name => "NE Generate MDBook";
 }

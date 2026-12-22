@@ -5,7 +5,7 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 using System.Text;
 

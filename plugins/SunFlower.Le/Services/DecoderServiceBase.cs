@@ -1,4 +1,4 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // Shared Linear executable decoder base
 //
@@ -16,9 +16,9 @@ using System.Globalization;
 using System.Text;
 using Sunflower.Dasm;
 using Sunflower.Dasm.Managed;
-using SunFlower.Le.Headers;
+using Sunflower.Le.Headers;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public abstract class DecoderServiceBase
 {
@@ -118,6 +118,15 @@ public abstract class DecoderServiceBase
     protected abstract string GetObjectSuggestedName(FileObject obj);
     protected abstract byte[]? BuildObjectBytes(FileObject obj);
 
+    /// <summary>
+    /// Maps one object-relative logical page (0-based within the object's page map)
+    /// to its raw file offset and the number of bytes actually present on disk.
+    /// Returns false when the page is not resident (zero-filled gap) — bytes there
+    /// have no file representation and are skipped by the code-bytes overlay.
+    /// </summary>
+    protected abstract bool TryGetPageFileInfo(
+        FileObject obj, int objPageIndex, out ulong fileOffset, out int byteCount);
+
     public string[] Disassemble()
     {
         Results.AddRange([
@@ -149,6 +158,74 @@ public abstract class DecoderServiceBase
 
         Results.Add("END");
         return Results.ToArray();
+    }
+
+    /// <summary>
+    ///     File ranges of every reachable instruction, mapped back from the object's
+    ///     reconstructed byte array into raw file offsets via the page map.
+    ///     Produced for the [FlowerTarget.Highlight] code-bytes overlay.
+    /// </summary>
+    public IReadOnlyList<(ulong FileOffset, ulong Length)> GetCodeRanges()
+    {
+        BuildExportMap();
+        BuildFixupMap();
+
+        var ranges = new List<(ulong, ulong)>();
+
+        for (var i = 0; i < DumpObjects.Length; i++)
+        {
+            var obj = DumpObjects[i];
+            if (GetObjectVirtualSegmentSize(obj) == 0) continue;
+            if (!AnalyseDataObjects && GetObjectResource(obj)) continue;
+
+            var objectNumber = i + 1;
+            var is32Bit = (GetObjectObjectFlagsMask(obj) & 0x2000) != 0;
+            var isExecutable = GetObjectExecute(obj);
+
+            var bytes = BuildObjectBytes(obj);
+            if (bytes is null || bytes.Length == 0) continue;
+            if (!isExecutable && !DiscoverDataProcedures) continue;
+
+            var seeds = CollectEntryPoints(objectNumber, bytes);
+            if (seeds.Count == 0)
+            {
+                if (isExecutable) seeds.Add(0);
+                else continue;
+            }
+
+            var (allInstructions, _, jumpTableBytes) = RunAnalysisLoop(bytes, seeds, is32Bit);
+            var reachable = RunRecursiveDescent(allInstructions, seeds, bytes, jumpTableBytes);
+
+            foreach (var instr in allInstructions.Where(x => reachable.Contains(x.Offset)))
+                EmitMappedRanges(ranges, obj, instr.Offset, instr.Length);
+        }
+
+        return ranges;
+    }
+
+    private void EmitMappedRanges(List<(ulong, ulong)> ranges, FileObject obj, int objOffset, int length)
+    {
+        var remaining = length;
+        var off = objOffset;
+
+        while (remaining > 0)
+        {
+            var pageIdx = off / PageSize;
+            var within = off % PageSize;
+
+            if (!TryGetPageFileInfo(obj, pageIdx, out var fileOffset, out var byteCount))
+                return;
+
+            var present = Math.Min(byteCount, PageSize);
+            if (within >= present)
+                return;
+
+            var chunk = Math.Min(remaining, present - within);
+            ranges.Add((fileOffset + (ulong)within, (ulong)chunk));
+
+            off += chunk;
+            remaining -= chunk;
+        }
     }
 
     private void BuildExportMap()
@@ -186,7 +263,7 @@ public abstract class DecoderServiceBase
             var obj = DumpObjects[oi];
             if (GetObjectPageMapEntries(obj) == 0) continue;
 
-            var startLogical = (int)GetObjectPageMapIndex(obj);
+            var startLogical = (int)GetObjectPageMapIndex(obj) - 1; // PageMap# is 1-based; LogicalPage is 0-based
             for (var pi = 0; pi < GetObjectPageMapEntries(obj); pi++)
                 logicalPageToOwner[startLogical + pi] = (oi + 1, pi);
         }
@@ -532,6 +609,7 @@ public abstract class DecoderServiceBase
             var isFar = instr.Arch is ManagedIntelMeta { IsFar: true };
             var isFarCall = isFar && instr.Flow == ManagedFlowControl.Call;
             var isFarJump = isFar && instr.Flow == ManagedFlowControl.Branch;
+            var isCall = instr.Flow == ManagedFlowControl.Call;
 
             foreach (var dt in instr.Targets.OfType<ManagedDirectTarget>())
             {
@@ -556,6 +634,8 @@ public abstract class DecoderServiceBase
                     ? $"{ProcedurePrefix}_far_0x{objectNumber:X4}" + target.ToString($"X{hexWidth}")
                     : isFarJump
                     ? $"{LabelPrefix}_far_0x{objectNumber:X4}" + target.ToString($"X{hexWidth}")
+                    : isCall
+                    ? $"{ProcedurePrefix}_0x" + target.ToString($"X{hexWidth}")
                     : $"{LabelPrefix}_0x" + target.ToString($"X{hexWidth}");
             }
         }
@@ -850,6 +930,7 @@ public abstract class DecoderServiceBase
                 ManagedImmediateOperand     => fixup.Symbol,
                 ManagedAbsoluteOperand      => $"[{fixup.Symbol}]",
                 ManagedMemoryOperand mem    => ReplaceMemDisplacement(mem.Memory.RawText, fixup.Symbol),
+                ManagedRelativeOperand      => fixup.Symbol,
                 _                           => FormatOperandPlain(instr, op, arch),
             };
         }
@@ -918,9 +999,10 @@ public abstract class DecoderServiceBase
             targetOff = (int)fixup.TargetOffset + additive;
         }
         
-        return ExportAt.TryGetValue((targetObj, targetOff), out var name) 
-            ? name 
-            : $"0x{targetObj:X4}:{targetOff:X4}";
+        if (ExportAt.TryGetValue((targetObj, targetOff), out var name))
+            return name.StartsWith("@") ? fixup.Symbol : name;
+
+        return $"0x{targetObj:X4}:{targetOff:X4}";
     }
 
     private static string FormatOperandPlain(

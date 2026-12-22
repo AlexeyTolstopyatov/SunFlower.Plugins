@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Pe.Headers;
+namespace Sunflower.Pe.Headers;
 
 /// <summary>
 /// IMAGE_TLS_DIRECTORY32 (data directory index 9).

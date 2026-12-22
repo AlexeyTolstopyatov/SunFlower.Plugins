@@ -17,7 +17,7 @@
 // Not supports an extraction of resources from resource objects!
 // Uses to correctly disassembly a program module image
 //
-// The LinearExecutableFlower.cs demonstrates a SunFlower 5 plugins API which makes  
+// The LinearExecutableFlower.cs demonstrates a Sunflower 5 plugins API which makes  
 // a focus on the subject details, not sunflower data types and internal loader processes  
 // 
 // It might be the same with WPF manifest files which declares basics of Windowed application
@@ -27,14 +27,15 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 //
-using SunFlower.Abstractions;
-using SunFlower.Le.Headers;
-using SunFlower.Le.Headers.Le;
-using SunFlower.Le.Services;
-using Entry = SunFlower.Le.Models.Entry;
-using Object = SunFlower.Le.Headers.Le.Object;
 
-namespace SunFlower.Le;
+using Sunflower.Abstractions;
+using Sunflower.Le.Headers;
+using Sunflower.Le.Headers.Le;
+using Sunflower.Le.Services;
+using Entry = Sunflower.Le.Models.Entry;
+using Object = Sunflower.Le.Headers.Le.Object;
+
+namespace Sunflower.Le;
 
 [Flower(FlowerTarget.Data, "md")]
 [FlowerVersionContract(5, 0, 0)]
@@ -83,13 +84,10 @@ public class LinearExecutableFlower : IFlower
                      "page in an object. A logical page may be an enumerated \n" +
                      "page, a pseudo page or an iterated page. "
     )]
-    public Headers.Le.ObjectPage[] Pages { get; private set; } = [];
+    public ObjectPage[] Pages { get; private set; } = [];
 
-    [Seed(
-        name: "Entry Points", 
-        description: "Table of all entry points from read entry bundles"
-    )]
-    public Entry[] Entries { get; private set; } = [];
+    [Seed]
+    public SeedNode EntryTable { get; private set; } = SeedNode.NewText("Not presented yet");
 
     [Seed(
         name: "Non-Resident Names",
@@ -120,7 +118,7 @@ public class LinearExecutableFlower : IFlower
 
     public async Task CreateAsync(string filePath)
     {
-        await Task.Run(() =>
+        await Task.Run(async () =>
         {
             LeDumpManager manager = new(filePath);
             Header = manager.LeHeader;
@@ -134,72 +132,70 @@ public class LinearExecutableFlower : IFlower
                 .Select(p => p.Page)
                 .ToArray();
             
-            Entries = manager.EntryBundles
-                .SelectMany(x => x.Entries)
-                .Where(x => x.Type != EntryBundleType.Unused)
-                .Select(x =>
+            var bundles = new List<SeedNode>();
+            bundles.Add(SeedNode.NewText(
+                "Entry table is a huge structure divided by entry point bundles"
+            ));
+            for (var i = 0; i < manager.EntryBundles.Length; ++i)
             {
-                switch (x.Type)
-                {
-                    case EntryBundleType._16Bit:
-                        var _16 = (Entry16Bit)x;
+                bundles.Add(await CollectEntryBundleNode(manager.EntryBundles[i], i + 1));
+            }
 
-                        return new Entry(
-                            ordinal: _16.Ordinal,
-                            name: _16.EntryName,
-                            obj: _16.ObjectNumber,
-                            offset: _16.Offset,
-                            bundleType: x.Type,
-                            entryType: _16.EntryType
-                        );
-                    case EntryBundleType._32Bit:
-                        var _32 = (Entry32Bit)x;
-                        return new Entry(
-                            ordinal: _32.Ordinal,
-                            name: _32.EntryName,
-                            obj: _32.ObjectNumber,
-                            offset: (int)_32.Offset,
-                            bundleType: x.Type,
-                            entryType: _32.EntryType
-                        );
-                    case EntryBundleType._286CallGate:
-                        var gate = (Entry286CallGate)x;
-                        return new Entry(
-                            ordinal: gate.Ordinal,
-                            name: gate.EntryName,
-                            obj: gate.ObjectNumber,
-                            offset: gate.Offset,
-                            bundleType: x.Type,
-                            entryType: gate.EntryType
-                        );
-                    case EntryBundleType.Forwarder:
-                        var fwd = (EntryForwarder)x;
-                        return new Entry(
-                            ordinal: fwd.Ordinal,
-                            name: fwd.EntryName,
-                            obj: (int)fwd.ModuleOrdinal,
-                            offset: (int)fwd.OffsetOrOrdinal,
-                            bundleType: x.Type,
-                            entryType: (fwd.Flags & 0x01) != 0 ? "Ordinal" : "Name"
-                        );
-                    case EntryBundleType.Unused:
-                    default:
-                        return new Entry(
-                            ordinal: 0,
-                            name: string.Empty,
-                            obj: 0,
-                            offset: 0,
-                            bundleType: EntryBundleType.Unused,
-                            entryType: "?"
-                        );
-                
-                }
-            }).ToArray();
+            EntryTable = Seed.Section("Entry Point Table", bundles);
             
             ResidentNames = manager.ResidentNames;
             NonResidentNames = manager.NonResidentNames;
             ImportNames = manager.ImportRecords;
         });
+    }
+    /// <summary>
+    /// Compiles given entry bundle 
+    /// </summary>
+    /// <returns></returns>
+    private static Task<SeedNode> CollectEntryBundleNode(EntryBundle bundle, int bundleOrdinal)
+    {
+        // Entry bundle section describes an entry bundle depending on registered type
+        var description = bundle.Type switch
+        {
+            EntryBundleType._16Bit => SeedNode.NewText(
+                "This bundle represents a collection of procedures or plain structures\n" +
+                "which are located in 16-bit object.\n"
+            ),
+            EntryBundleType._32Bit => SeedNode.NewText(
+                "This bundle represents a collection of procedures or data types\n" +
+                "which are located in 32-bit object.\n"
+            ),
+            EntryBundleType._286CallGate => SeedNode.NewText(
+                "This bundle represents a collection of procedures or data which have\n" +
+                "higher I/O privileges and will be executed under x86 protection ring 2.\n"
+            ),
+            EntryBundleType.Forwarder => SeedNode.NewText(
+                "This bundle presents a records about next program module redirects.\n " +
+                "Those entry points aren't located in objects.\n"
+            ),
+            EntryBundleType.Unused => SeedNode.NewText(
+                "No entry points here."
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(bundle))
+        };
+        
+        var bundlePart = SeedNode.NewDataTable(FlowerReflection.DictionaryDataTable(bundle));
+        var dataTable = bundle.Type switch
+        {
+            EntryBundleType._16Bit => FlowerReflection.ListToDataTable(bundle.Entries.Cast<Entry16Bit>()),
+            EntryBundleType._32Bit => FlowerReflection.ListToDataTable(bundle.Entries.Cast<Entry32Bit>()),
+            EntryBundleType._286CallGate => FlowerReflection.ListToDataTable(bundle.Entries.Cast<Entry286CallGate>()),
+            EntryBundleType.Forwarder => FlowerReflection.ListToDataTable(bundle.Entries.Cast<EntryForwarder>()),
+            EntryBundleType.Unused => FlowerReflection.ListToDataTable(Array.Empty<Entry>()),
+            _ => throw new ArgumentOutOfRangeException(nameof(bundle))
+        };
+        
+        var entPart = SeedNode.NewDataTable(dataTable);
+        var node = Seed.Section($"Entry Bundle #{bundleOrdinal}", bundle.Type == EntryBundleType.Unused 
+            ? [bundlePart, description] 
+            : [bundlePart, description, entPart] );
+        
+        return Task.FromResult(node);
     }
 
     public string Name => "LE Generate MDBook";

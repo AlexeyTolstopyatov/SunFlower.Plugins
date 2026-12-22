@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Ne.Headers;
+﻿namespace Sunflower.Ne.Headers;
 
 public class Import
 {

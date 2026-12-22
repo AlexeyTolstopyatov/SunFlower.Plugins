@@ -1,6 +1,6 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Unix.Format;
+namespace Sunflower.Unix.Format;
 
 /// <summary>
 /// `n_type` sub-fields (from a.out.h / nlist.h of minix 2x).

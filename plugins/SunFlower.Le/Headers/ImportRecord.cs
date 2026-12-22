@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Le.Headers;
+﻿namespace Sunflower.Le.Headers;
 
 public class ImportRecord(string dllName, string name, long? offset)
 {

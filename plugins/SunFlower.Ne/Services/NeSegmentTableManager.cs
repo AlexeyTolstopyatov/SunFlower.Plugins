@@ -1,7 +1,7 @@
-﻿using SunFlower.Ne.Headers;
-using SunFlower.Ne.Models;
+﻿using Sunflower.Ne.Headers;
+using Sunflower.Ne.Models;
 
-namespace SunFlower.Ne.Services;
+namespace Sunflower.Ne.Services;
 
 public class NeSegmentTableManager
 {
@@ -67,9 +67,8 @@ public class NeSegmentTableManager
                 {
                     case RelocationFlags.InternalRef:
                         var segmentType = reader.ReadByte();
-                        var target = reader.ReadUInt16();
-                        
                         reader.ReadByte(); // Reserved (0)
+                        var target = reader.ReadUInt16();
                         segmentRel.Add(new Relocation
                         {
                             OffsetInSegment = offsetInSegment,

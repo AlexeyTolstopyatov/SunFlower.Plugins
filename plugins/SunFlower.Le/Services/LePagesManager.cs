@@ -1,6 +1,6 @@
-﻿using ObjectPage = SunFlower.Le.Models.Le.ObjectPage;
+﻿using ObjectPage = Sunflower.Le.Models.Le.ObjectPage;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public class LePagesManager
 {

@@ -1,13 +1,13 @@
-using System.Text;
+﻿using System.Text;
 using Sunflower.Dasm;
-using SunFlower.Elf.Headers;
-using SunFlower.Elf.Models;
+using Sunflower.Elf.Headers;
+using Sunflower.Elf.Models;
 
-namespace SunFlower.Elf.Services;
+namespace Sunflower.Elf.Services;
 
 ///
 /// CoffeeLake 2026-*
-/// This code is part of the SunFlower.Elf plugin for dumping
+/// This code is part of the Sunflower.Elf plugin for dumping
 /// ELF32/ELF64 objects and executables.
 ///
 /// Licensed under MIT

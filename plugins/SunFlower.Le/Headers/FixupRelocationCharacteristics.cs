@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Le.Headers;
+﻿namespace Sunflower.Le.Headers;
 
 public static class FixupRelocationCharacteristics
 {

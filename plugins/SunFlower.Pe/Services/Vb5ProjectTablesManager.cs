@@ -1,7 +1,7 @@
-﻿using SunFlower.Pe.Headers;
-using SunFlower.Pe.Models;
+﻿using Sunflower.Pe.Headers;
+using Sunflower.Pe.Models;
 
-namespace SunFlower.Pe.Services;
+namespace Sunflower.Pe.Services;
 
 public class VbImageInfo(string path, long offset, Vb5Header vb5Header, ImageDetails info)
 {

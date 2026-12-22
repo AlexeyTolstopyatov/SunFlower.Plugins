@@ -1,6 +1,6 @@
-using SunFlower.Unix.Format;
+﻿using Sunflower.Unix.Format;
 
-namespace SunFlower.Unix.Models;
+namespace Sunflower.Unix.Models;
 
 /// <summary>
 /// A decoded symbol table entry ready for presentation:

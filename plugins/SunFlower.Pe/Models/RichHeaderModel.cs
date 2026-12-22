@@ -1,4 +1,4 @@
-namespace SunFlower.Pe.Models;
+﻿namespace Sunflower.Pe.Models;
 
 ///
 /// CoffeeLake 2026-*

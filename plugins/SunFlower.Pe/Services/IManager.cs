@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Pe.Services;
+﻿namespace Sunflower.Pe.Services;
 
 public interface IManager
 {

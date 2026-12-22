@@ -5,9 +5,9 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-using SunFlower.Le.Headers;
+using Sunflower.Le.Headers;
 
-namespace SunFlower.Le.Models;
+namespace Sunflower.Le.Models;
 
 public class Entry(int ordinal, string name, int obj, int offset, string? entryType, EntryBundleType bundleType)
 {

@@ -1,18 +1,18 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // The ElfFlower.cs represents pure ELF32/ELF64 dumping plugin.
-// Mirrors SunFlower.Pe.PortableExecutableFlower but for the ELF format.
+// Mirrors Sunflower.Pe.PortableExecutableFlower but for the ELF format.
 //
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 //
 
-using SunFlower.Abstractions;
-using SunFlower.Elf.Headers;
-using SunFlower.Elf.Models;
-using SunFlower.Elf.Services;
+using Sunflower.Abstractions;
+using Sunflower.Elf.Headers;
+using Sunflower.Elf.Models;
+using Sunflower.Elf.Services;
 
-namespace SunFlower.Elf;
+namespace Sunflower.Elf;
 
 [Flower(FlowerTarget.Data, "md")]
 [FlowerVersionContract(5, 0, 0)]

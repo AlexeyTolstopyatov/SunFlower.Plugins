@@ -1,7 +1,7 @@
-﻿using SunFlower.Pe.Headers;
-using SunFlower.Pe.Services;
+﻿using Sunflower.Pe.Headers;
+using Sunflower.Pe.Services;
 
-namespace SunFlower.Pe.Models;
+namespace Sunflower.Pe.Models;
 
 /// <summary>
 /// Important details about PE32/+

@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Le.Headers.Lx;
+﻿namespace Sunflower.Le.Headers.Lx;
 
 
 public class Object(FileObject o)

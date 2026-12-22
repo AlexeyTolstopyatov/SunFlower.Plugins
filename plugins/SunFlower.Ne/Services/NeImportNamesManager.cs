@@ -1,9 +1,9 @@
 ﻿using System.Diagnostics;
 using System.Text;
-using SunFlower.Ne.Headers;
-using SunFlower.Ne.Models;
+using Sunflower.Ne.Headers;
+using Sunflower.Ne.Models;
 
-namespace SunFlower.Ne.Services;
+namespace Sunflower.Ne.Services;
 
 /// <summary>
 /// Offsets for NE import tables:

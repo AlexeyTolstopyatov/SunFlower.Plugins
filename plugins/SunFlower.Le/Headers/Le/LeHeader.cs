@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Le.Headers.Le;
+﻿namespace Sunflower.Le.Headers.Le;
 using System.Runtime.InteropServices;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]

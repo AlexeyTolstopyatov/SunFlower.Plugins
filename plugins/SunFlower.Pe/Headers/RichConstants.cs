@@ -1,4 +1,4 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // RichConstants.cs - Microsoft Rich header constants.
 //
@@ -15,7 +15,7 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-namespace SunFlower.Pe.Headers;
+namespace Sunflower.Pe.Headers;
 
 /// <summary>
 /// Constants and lookup helpers for the Microsoft Rich header.

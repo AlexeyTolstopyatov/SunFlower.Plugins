@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Pe.Headers;
+namespace Sunflower.Pe.Headers;
 
 [Serializable]
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi, Pack = 1)]

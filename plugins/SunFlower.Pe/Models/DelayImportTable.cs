@@ -5,7 +5,7 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-namespace SunFlower.Pe.Models;
+namespace Sunflower.Pe.Models;
 
 /// <summary>
 /// Delay-loaded imports. Unlike the static import table these DLLs are not

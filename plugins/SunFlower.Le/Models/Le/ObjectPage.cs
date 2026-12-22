@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Le.Models.Le;
+﻿namespace Sunflower.Le.Models.Le;
 
 public class ObjectPage(Headers.Le.ObjectPage page, List<string> flags)
 {

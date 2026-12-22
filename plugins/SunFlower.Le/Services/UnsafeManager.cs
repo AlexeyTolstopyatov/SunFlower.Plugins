@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 ///
 /// CoffeeLake 2024-2025

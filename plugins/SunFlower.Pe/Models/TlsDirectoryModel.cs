@@ -5,7 +5,7 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-namespace SunFlower.Pe.Models;
+namespace Sunflower.Pe.Models;
 
 /// <summary>
 /// Thread Local Storage directory. Beyond the TLS template it exposes the

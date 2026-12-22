@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Pe.Headers;
+namespace Sunflower.Pe.Headers;
 
 ///
 /// CoffeeLake 2024-2026

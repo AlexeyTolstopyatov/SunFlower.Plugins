@@ -1,12 +1,12 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // Decodes PE (IA-32) code sections into an assembly listing.
-// Mirrors SunFlower.Le.LinearExecutableDasmFlower but for the PE format.
+// Mirrors Sunflower.Le.LinearExecutableDasmFlower but for the PE format.
 
-using SunFlower.Abstractions;
-using SunFlower.Pe.Services;
+using Sunflower.Abstractions;
+using Sunflower.Pe.Services;
 
-namespace SunFlower.Pe;
+namespace Sunflower.Pe;
 
 [Flower(FlowerTarget.Code, "asm")]
 [FlowerVersionContract(5, 0, 0)]
@@ -14,8 +14,11 @@ public class PortableExecutableDasmFlower : IFlower
 {
     [Seed]
     public string[] Result { get; private set; } = [];
-
-    public async Task CreateAsync(string filePath)
+    
+    public async Task CreateAsync(
+        [FlowerInput("src", "Full File Path")] string filePath,
+        [FlowerInput("dbg", "Custom Debug Database Full Path")] string? dbgPath
+    )
     {
         await Task.Run(() =>
         {

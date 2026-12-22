@@ -1,7 +1,7 @@
-﻿using SunFlower.Pe.Headers;
-using SunFlower.Pe.Models;
+﻿using Sunflower.Pe.Headers;
+using Sunflower.Pe.Models;
 
-namespace SunFlower.Pe.Services;
+namespace Sunflower.Pe.Services;
 ///
 /// CoffeeLake 2024-2025
 /// This code is JellyBins part for dumping

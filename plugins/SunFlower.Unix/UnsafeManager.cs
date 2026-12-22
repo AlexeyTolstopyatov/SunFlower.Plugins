@@ -1,6 +1,6 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Unix;
+namespace Sunflower.Unix;
 ///
 /// CoffeeLake 2024-2025
 /// This code is JellyBins part for dumping

@@ -13,7 +13,7 @@
 
 using System.Text;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 /// <summary>
 /// Byte-level scan of an object image. Shared by the LE and LX decoders, so the

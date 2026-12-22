@@ -1,8 +1,8 @@
-﻿using SunFlower.Le.Headers;
-using SunFlower.Le.Headers.Lx;
-using EntryBundle = SunFlower.Le.Headers.EntryBundle;
+﻿using Sunflower.Le.Headers;
+using Sunflower.Le.Headers.Lx;
+using EntryBundle = Sunflower.Le.Headers.EntryBundle;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public class LxDumpManager : UnsafeManager
 {

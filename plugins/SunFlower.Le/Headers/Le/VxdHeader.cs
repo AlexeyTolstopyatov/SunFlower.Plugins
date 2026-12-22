@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Le.Headers.Le;
+namespace Sunflower.Le.Headers.Le;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct VxdHeader

@@ -1,6 +1,6 @@
-﻿using SunFlower.Ne.Headers;
+﻿using Sunflower.Ne.Headers;
 
-namespace SunFlower.Ne.Models;
+namespace Sunflower.Ne.Models;
 
 public class SegmentModel(NeSegmentInfo info, uint segmentNumber, string[] chars)
 {

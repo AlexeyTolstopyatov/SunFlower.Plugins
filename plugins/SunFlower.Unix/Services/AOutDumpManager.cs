@@ -1,15 +1,15 @@
-using System.Data;
+﻿using System.Data;
 using System.Runtime.InteropServices;
 using System.Text;
-using SunFlower.Abstractions;
-using SunFlower.Unix.Format;
-using SunFlower.Unix.Models;
+using Sunflower.Abstractions;
+using Sunflower.Unix.Format;
+using Sunflower.Unix.Models;
 
-namespace SunFlower.Unix.Services;
+namespace Sunflower.Unix.Services;
 
 ///
 /// CoffeeLake 2026-*
-/// This code is part of the SunFlower.Unix plugin for dumping
+/// This code is part of the Sunflower.Unix plugin for dumping
 /// `a.out` executable/shared images (Unix, Minix, *BSD).
 ///
 /// Licensed under MIT

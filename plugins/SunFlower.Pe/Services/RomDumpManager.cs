@@ -5,7 +5,7 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-namespace SunFlower.Pe.Services;
+namespace Sunflower.Pe.Services;
 
 public class RomDumpManager : UnsafeManager
 {

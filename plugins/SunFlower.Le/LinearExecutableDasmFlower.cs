@@ -3,10 +3,10 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-using SunFlower.Abstractions;
-using SunFlower.Le.Services;
+using Sunflower.Abstractions;
+using Sunflower.Le.Services;
 
-namespace SunFlower.Le;
+namespace Sunflower.Le;
 
 [Flower(FlowerTarget.Code, "x86")]
 [FlowerVersionContract(5, 0, 0)]

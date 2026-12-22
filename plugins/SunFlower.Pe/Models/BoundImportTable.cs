@@ -5,7 +5,9 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-namespace SunFlower.Pe.Models;
+using Sunflower.Abstraction;
+
+namespace Sunflower.Pe.Models;
 
 /// <summary>
 /// Bound imports: the list of DLLs this image was linked against with a
@@ -30,6 +32,7 @@ public class BoundImportModule
     public bool Bound { get; set; }
 
     /// <summary> DLLs the bound module forwards to. </summary>
+    [Silent]
     public List<BoundForwarderRef> Forwarders { get; init; } = [];
 }
 

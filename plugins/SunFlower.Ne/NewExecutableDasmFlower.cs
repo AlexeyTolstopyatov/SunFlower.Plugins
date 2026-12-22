@@ -5,10 +5,10 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-using SunFlower.Abstractions;
-using SunFlower.Ne.Services;
+using Sunflower.Abstractions;
+using Sunflower.Ne.Services;
 
-namespace SunFlower.Ne;
+namespace Sunflower.Ne;
 
 [Flower(FlowerTarget.Code, "x86")]
 [FlowerVersionContract(5, 0, 0)]
@@ -31,5 +31,5 @@ public class NewExecutableDasmFlower : IFlower
         return Task.CompletedTask;
     }
 
-    public string Name => "Decode New Executable Image (x86 only)";
+    public string Name => "NE Try Disassemble Program";
 }

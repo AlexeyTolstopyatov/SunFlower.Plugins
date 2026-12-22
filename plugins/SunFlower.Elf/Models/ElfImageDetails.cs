@@ -1,6 +1,6 @@
-using SunFlower.Elf.Headers;
+﻿using Sunflower.Elf.Headers;
 
-namespace SunFlower.Elf.Models;
+namespace Sunflower.Elf.Models;
 
 public class ElfImageDetails
 {

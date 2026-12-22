@@ -1,7 +1,7 @@
 ﻿using System.Text;
-using SunFlower.Le.Headers;
+using Sunflower.Le.Headers;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public class EntryTableManager(
     BinaryReader reader, 
@@ -62,7 +62,7 @@ public class EntryTableManager(
             
             return residentOrdinals.Contains((ushort)ordinal) 
                 ? resNames.First(x => x.Ordinal == ordinal).String 
-                : "";
+                : $"@{ordinal}";
         }
         
         while (true)

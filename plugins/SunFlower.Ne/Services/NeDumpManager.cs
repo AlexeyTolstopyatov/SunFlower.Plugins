@@ -1,8 +1,8 @@
 ﻿using Sunflower.Dasm;
-using SunFlower.Ne.Headers;
-using SunFlower.Ne.Models;
+using Sunflower.Ne.Headers;
+using Sunflower.Ne.Models;
 
-namespace SunFlower.Ne.Services;
+namespace Sunflower.Ne.Services;
 
 public class NeDumpManager : UnsafeManager
 {

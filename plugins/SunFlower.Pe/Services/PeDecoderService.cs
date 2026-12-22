@@ -9,10 +9,10 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Sunflower.Dasm;
 using Sunflower.Dasm.Managed;
-using SunFlower.Pe.Headers;
-using SunFlower.Pe.Models;
+using Sunflower.Pe.Headers;
+using Sunflower.Pe.Models;
 
-namespace SunFlower.Pe.Services;
+namespace Sunflower.Pe.Services;
 
 public sealed class PeDecoderService : DirectoryManager
 {
@@ -393,6 +393,28 @@ public sealed class PeDecoderService : DirectoryManager
     }
     
     /// <summary>
+    ///     File ranges of every reachable instruction across executable sections,
+    ///     in raw file-offset space (PointerToRawData + section-relative offset).
+    ///     Produced for the [FlowerTarget.Highlight] code-bytes overlay.
+    /// </summary>
+    public IReadOnlyList<(ulong FileOffset, ulong Length)> GetCodeRanges()
+    {
+        var (sections, _, _) = GetIrArray();
+
+        var ranges = new List<(ulong, ulong)>();
+        foreach (var ds in sections)
+        {
+            if (ds.Instructions is null)
+                continue;
+
+            foreach (var instr in ds.Instructions)
+                ranges.Add((ds.Section.PointerToRawData + (ulong)instr.Offset, (ulong)instr.Length));
+        }
+
+        return ranges;
+    }
+    
+    /// <summary>
     ///     Full label map after analysis
     ///     VA -> display name
     ///     ("main", export names, "procedure_*", "label_*").
@@ -719,6 +741,27 @@ public sealed class PeDecoderService : DirectoryManager
         return null;
     }
 
+    /// <summary>
+    ///     Resolves a structured memory reference to an absolute VA using the
+    ///     instruction's section base. Handles RIP-relative (Base = "RIP") and
+    ///     absolute ([disp32]) forms; anything else (base/index) returns null.
+    /// </summary>
+    private static uint? ResolveMemoryVa(
+        uint sectionVaBase, ManagedInstructionDescriptor instr, ManagedMemoryReference mem)
+    {
+        if (!string.IsNullOrEmpty(mem.Base) &&
+            mem.Base.Equals("RIP", StringComparison.OrdinalIgnoreCase))
+        {
+            var rip = sectionVaBase + (uint)(instr.Offset + instr.Length);
+            return unchecked(rip + (uint)mem.Displacement);
+        }
+
+        if (string.IsNullOrEmpty(mem.Base) && string.IsNullOrEmpty(mem.Index))
+            return unchecked((uint)mem.Displacement);
+
+        return null;
+    }
+
     private string FormatOperandWithSubstitution(
         ManagedInstructionDescriptor instr,
         ManagedOperand op,
@@ -737,15 +780,15 @@ public sealed class PeDecoderService : DirectoryManager
             };
         }
 
-        // 2. Memory cell resolution (IAT / pointer / relocated)
+        // 2. Memory cell resolution (IAT / pointer / relocated), incl. RIP-relative
         if (op is ManagedMemoryOperand memOp)
         {
-            var addr = MemAddress(memOp.Memory.RawText);
+            var addr = ResolveMemoryVa(sectionVaBase, instr, memOp.Memory);
             if (addr is not null)
             {
                 var cell = ResolveMemoryCell(addr.Value);
                 if (cell is not null)
-                    return ReplaceMemDisplacement(memOp.Memory.RawText, cell);
+                    return $"[{cell}]";
             }
         }
 

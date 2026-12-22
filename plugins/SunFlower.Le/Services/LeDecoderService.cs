@@ -1,14 +1,14 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // LE decoder: thin layer over DecoderServiceBase.
 // Only LE-specific page reading and Object property access are implemented here.
 // All shared logic (export map, fixup map, disassembly, analysis, rendering) lives in the base.
 
-using SunFlower.Le.Headers;
-using SunFlower.Le.Models.Le;
-using Object = SunFlower.Le.Headers.Le.Object;
+using Sunflower.Le.Headers;
+using Sunflower.Le.Models.Le;
+using Object = Sunflower.Le.Headers.Le.Object;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public partial class LeDecoderService : DecoderServiceBase
 {
@@ -90,6 +90,26 @@ public partial class LeDecoderService : DecoderServiceBase
 
         return buf;
     }
-}
 
+    protected override bool TryGetPageFileInfo(FileObject obj, int objPageIndex, out ulong fileOffset, out int byteCount)
+    {
+        fileOffset = 0;
+        byteCount = 0;
+
+        var startLogical = (int)GetObjectPageMapIndex(obj) - 1;
+        if (startLogical < 0 || startLogical + objPageIndex >= _dump.Pages.Length)
+            return false;
+
+        var page = _dump.Pages[startLogical + objPageIndex].Page;
+        var pageType = (byte)((byte)page.Flags & 0x03);
+        if (pageType is not (0 or 3))
+            return false;
+
+        fileOffset = (ulong)(_dump.LeHeader.e32_datapage + (page.LongPageIndex - 1) * PageSize);
+        var isLastPage = ((byte)page.Flags & 0x80) != 0;
+        byteCount = isLastPage ? (int)_dump.LeHeader.e32_lastpagesize : PageSize;
+        if (byteCount <= 0) byteCount = PageSize;
+        return true;
+    }
+}
 

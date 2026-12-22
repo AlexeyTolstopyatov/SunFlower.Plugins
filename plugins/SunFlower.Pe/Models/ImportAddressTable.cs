@@ -1,6 +1,6 @@
-﻿using SunFlower.Pe.Headers;
+﻿using Sunflower.Pe.Headers;
 
-namespace SunFlower.Pe.Models;
+namespace Sunflower.Pe.Models;
 
 /// <summary>
 /// Thunk table for each importing module. Unlike Original first thunk the Address Table

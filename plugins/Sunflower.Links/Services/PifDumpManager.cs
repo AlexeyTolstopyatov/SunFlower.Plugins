@@ -1,7 +1,7 @@
 ﻿using System.Diagnostics;
 using Sunflower.Links.Headers;
 
-namespace SunFlower.Links.Services;
+namespace Sunflower.Links.Services;
 
 public class PifDumpManager : UnsafeManager
 {

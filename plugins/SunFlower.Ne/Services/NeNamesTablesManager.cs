@@ -1,7 +1,7 @@
 ﻿using System.Text;
-using SunFlower.Ne.Headers;
+using Sunflower.Ne.Headers;
 
-namespace SunFlower.Ne.Services;
+namespace Sunflower.Ne.Services;
 
 public sealed class ExportOffsets(uint restab, uint nrestab, uint cbnres)
 {

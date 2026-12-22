@@ -1,14 +1,14 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // PE i386/amd64 bridge over Sunflower.Dasm.
 // Uses the public FlowerDasmFactory API instead of the internal Intel backend.
-// Mirrors SunFlower.Le.Services.DecoderBridge but stays inside the PE plugin
+// Mirrors Sunflower.Le.Services.DecoderBridge but stays inside the PE plugin
 // so the PE decoder does not pull the whole LE/LX stack.
 
 using Sunflower.Dasm;
 using Sunflower.Dasm.Managed;
 
-namespace SunFlower.Pe.Services;
+namespace Sunflower.Pe.Services;
 
 using DecodeResult = (IReadOnlyList<ManagedInstructionDescriptor> instrs, byte[] status, SortedSet<int> entries);
 

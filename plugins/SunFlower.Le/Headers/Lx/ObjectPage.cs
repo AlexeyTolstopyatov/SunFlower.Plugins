@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Le.Headers.Lx;
+namespace Sunflower.Le.Headers.Lx;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct ObjectPage

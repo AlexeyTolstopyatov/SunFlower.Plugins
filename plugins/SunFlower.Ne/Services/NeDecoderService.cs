@@ -1,4 +1,4 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // NeDecoderService.cs represents a New Executable (OS/2 Win16) programs disassembler service
 // can map: 
@@ -22,10 +22,10 @@
 using System.Text;
 using Sunflower.Dasm;
 using Sunflower.Dasm.Managed;
-using SunFlower.Ne.Headers;
-using SunFlower.Ne.Models;
+using Sunflower.Ne.Headers;
+using Sunflower.Ne.Models;
 
-namespace SunFlower.Ne.Services;
+namespace Sunflower.Ne.Services;
 
 public sealed class NeDecoderService
 {
@@ -617,11 +617,13 @@ public sealed class NeDecoderService
         static string MakeLabel(ManagedInstructionDescriptor instr, int target)
         {
             var isFar = instr.Arch is ManagedIntelMeta { IsFar: true };
-            return isFar switch
+            var isCall = instr.Flow == ManagedFlowControl.Call;
+            return (isFar, isCall) switch
             {
-                true when instr.Flow == ManagedFlowControl.Call => $"{ProcedurePrefix}_far_{target:X8}",
-                true when instr.Flow == ManagedFlowControl.Branch => $"{LabelPrefix}_far_{target:X8}",
-                _ => $"{LabelPrefix}_0x{target:X8}"
+                (true, true)  => $"{ProcedurePrefix}_far_{target:X8}",
+                (true, false) => $"{LabelPrefix}_far_{target:X8}",
+                (false, true) => $"{ProcedurePrefix}_0x{target:X8}",
+                _             => $"{LabelPrefix}_0x{target:X8}"
             };
         }
     }
@@ -724,17 +726,21 @@ public sealed class NeDecoderService
                 ManagedImmediateOperand         => fixup.Symbol,
                 ManagedAbsoluteOperand          => $"[{fixup.Symbol}]",
                 ManagedMemoryOperand mem        => ReplaceMemDisplacement(mem.Memory.RawText, fixup.Symbol),
+                ManagedRelativeOperand          => fixup.Symbol,
                 _                               => FormatOperandPlain(instr, op)
             };
         }
 
         if (instr.Targets.Length == 1
-            && op is ManagedImmediateOperand
-            && instr.Targets[0] is ManagedDirectTarget dt)
+            && instr.Targets[0] is ManagedDirectTarget dt
+            && op is ManagedRelativeOperand or ManagedImmediateOperand)
         {
-            var target = (int)dt.Address;
-            if (target >= 0 && _localLabelAt.TryGetValue((segNum, target), out var localLabel))
-                return localLabel;
+            var target = unchecked((int)dt.Address);
+            if (target >= 0)
+            {
+                var label = ResolveLabel(segNum, target);
+                if (label is not null) return label;
+            }
         }
 
         return FormatOperandPlain(instr, op);
@@ -780,7 +786,7 @@ public sealed class NeDecoderService
         }
 
         if (_exportAt.TryGetValue((targetSeg, targetOff), out var name))
-            return name;
+            return name.StartsWith("@") ? fixup.Symbol : name;
         if (_localLabelAt.TryGetValue((targetSeg, targetOff), out var localLabel))
             return localLabel;
 
@@ -1017,6 +1023,37 @@ public sealed class NeDecoderService
             .Select(s => (int)s.SegmentNumber)
             .OrderBy(n => n)
             .ToList();
+
+    /// <summary>
+    ///     File ranges of every reachable instruction across the .CODE segments,
+    ///     in raw file-offset space (segment.FileOffset &lt;&lt; alignmentShift + offset).
+    ///     Produced for the [FlowerTarget.Highlight] code-bytes overlay.
+    /// </summary>
+    public IReadOnlyList<(ulong FileOffset, ulong Length)> GetCodeRanges()
+    {
+        var ranges = new List<(ulong, ulong)>();
+
+        foreach (var segment in _dump.Segments
+                     .Where(s => s.Type == ".CODE")
+                     .OrderBy(s => s.SegmentNumber))
+        {
+            var segNum = (int)segment.SegmentNumber;
+            var bytes = ReadSegmentBytes(segment);
+            if (bytes.Length == 0) continue;
+
+            var seeds = CollectEntryPoints(segment, bytes);
+            if (seeds.Count == 0) continue;
+
+            var (allInstructions, jumpTableBytes) = RunAnalysisLoop(bytes, seeds, segNum);
+            var reachable = RunRecursiveDescent(allInstructions, seeds, bytes, jumpTableBytes);
+
+            var baseFile = (ulong)((long)segment.FileOffset * (1 << _alignmentShift));
+            foreach (var instr in allInstructions.Where(i => reachable.Contains(i.Offset)))
+                ranges.Add((baseFile + (ulong)instr.Offset, (ulong)instr.Length));
+        }
+
+        return ranges;
+    }
 
     /// <summary>
     /// Structured result of the multi-pass disassembly for one code segment.

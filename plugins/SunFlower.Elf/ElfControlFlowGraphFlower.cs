@@ -4,12 +4,12 @@
 // with cross-procedure calls, GOT/PLT imports, and indirect jumps.
 
 using Sunflower.Abstractions;
-using SunFlower.Abstractions;
+using Sunflower.Abstractions;
 using Sunflower.Dasm;
 using Sunflower.Graphix;
-using SunFlower.Elf.Services;
+using Sunflower.Elf.Services;
 
-namespace SunFlower.Elf;
+namespace Sunflower.Elf;
 
 [Flower(FlowerTarget.Graph, "fgr")]
 [FlowerVersionContract(5, 0, 0)]

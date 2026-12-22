@@ -6,13 +6,13 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 //
-using SunFlower.Abstractions;
-using SunFlower.Pe.Headers;
-using SunFlower.Pe.Models;
-using SunFlower.Pe.Services;
-using Directory = SunFlower.Pe.Models.Directory;
+using Sunflower.Abstractions;
+using Sunflower.Pe.Headers;
+using Sunflower.Pe.Models;
+using Sunflower.Pe.Services;
+using Directory = Sunflower.Pe.Models.Directory;
 
-namespace SunFlower.Pe;
+namespace Sunflower.Pe;
 
 [Flower(FlowerTarget.Data, "md")]
 [FlowerVersionContract(5, 0, 0)]
@@ -97,23 +97,11 @@ public class PortableExecutableFlower : IFlower
     )]
     public ImportFunction[] Imports { get; set; } = [];
 
-    [Seed(
-        name: "Delay Imports",
-        description: "Delay-loaded imports (data directory 13). These DLLs are not resolved at\r\n" +
-                     "process start: the image reaches them through a helper on first use, so they\r\n" +
-                     "are an extra set of call targets for a disassembler. A non-zero descriptor\r\n" +
-                     "time stamp means the ImportAddressTable was bound ahead of time."
-    )]
-    public DelayImportModule[] DelayImports { get; set; } = [];
+    [Seed]
+    public SeedNode DelayImports { get; set; } = Seed.Text("Not present.");
 
-    [Seed(
-        name: "Bound Imports",
-        description: "Bound imports (data directory #11). The list of DLLs this image was linked\r\n" +
-                     "against with a recorded time/date stamp: the loader may skip rewriting the ImportAddressTable\r\n" +
-                     "when the on-disk library still matches. It makes the expected dependency\r\n" +
-                     "versions explicit and exposes transitive forwarder references."
-    )]
-    public BoundImportModule[] BoundImports { get; set; } = [];
+    [Seed]
+    public SeedNode BoundImports { get; set; } = Seed.Text("Not present.");
 
     [Seed(
         name: "TLS Directory",
@@ -151,10 +139,45 @@ public class PortableExecutableFlower : IFlower
         Imports = importsManager.ImportNameTable.Modules
             .SelectMany(x => x.Functions)
             .ToArray();
-        DelayImports = delayImportsManager.DelayImportTable.Modules.ToArray();
-        BoundImports = boundImportsManager.BoundImportTable.Modules.ToArray();
+
+        var di = delayImportsManager.DelayImportTable.Modules.Select(GetDelayImportDescriptors).ToArray();
+        
+        DelayImports = Seed.Section("Delayed Imports", [
+            Seed.Text(
+                "Delay-loaded imports (data directory 13). These DLLs are not resolved at\r\n" +
+                "process start: the image reaches them through a helper on first use, so they\r\n" +
+                "are an extra set of call targets for a disassembler. A non-zero descriptor\r\n" +
+                "time stamp means the ImportAddressTable was bound ahead of time."
+            ),
+            ..di
+        ]);
+        
+        var bi = boundImportsManager.BoundImportTable.Modules.Select(GetBoundImportDescriptors).ToArray();
+        BoundImports = Seed.Section("Bound Imports", [
+            Seed.Text(
+                "Bound imports (data directory #11). The list of DLLs this image was linked\r\n" +
+                "against with a recorded time/date stamp: the loader may skip rewriting the ImportAddressTable\r\n" +
+                "when the on-disk library still matches. It makes the expected dependency\r\n" +
+                "versions explicit and exposes transitive forwarder references."    
+            ),
+            ..bi
+        ]);
+
         TlsDirectory = tlsManager.TlsDirectory;
     });
+
+    private static SeedNode GetBoundImportDescriptors(BoundImportModule bim) =>
+        Seed.Section($"{bim.Name} | Bound Import", [
+            SeedNode.NewDataTable(FlowerReflection.DictionaryDataTable(bim)),
+            SeedNode.NewDataTable(FlowerReflection.ListToDataTable(bim.Forwarders))
+        ]);
+
+    private static SeedNode GetDelayImportDescriptors(DelayImportModule dim) =>
+        Seed.Section($"{dim.Name} | Delay Import", [
+            SeedNode.NewDataTable(FlowerReflection.DictionaryDataTable(dim)),
+            SeedNode.NewDataTable(FlowerReflection.ListToDataTable(dim.Functions))
+        ]);
+    
 
     public string Name => "PE Generate MDBook";
 }

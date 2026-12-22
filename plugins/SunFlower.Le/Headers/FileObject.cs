@@ -5,7 +5,7 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-namespace SunFlower.Le.Headers;
+namespace Sunflower.Le.Headers;
 
 public struct FileObject(
     uint virtualSegmentSize,

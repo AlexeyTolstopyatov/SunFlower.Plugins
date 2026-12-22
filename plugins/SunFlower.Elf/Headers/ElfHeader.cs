@@ -1,4 +1,4 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // The ElfHeader.cs represents ELF32/ELF64 data types:
 //   - ELF identification (e_ident)
@@ -15,7 +15,7 @@
 
 using System.Runtime.InteropServices;
 
-namespace SunFlower.Elf.Headers;
+namespace Sunflower.Elf.Headers;
 
 /// <summary>
 /// ELF identification block (first 16 bytes of every ELF file).

@@ -1,10 +1,10 @@
-using SunFlower.Elf.Headers;
+﻿using Sunflower.Elf.Headers;
 
-namespace SunFlower.Elf.Models;
+namespace Sunflower.Elf.Models;
 
 /// <summary>
 /// Model representation of an ELF section header,
-/// suitable for display in the SunFlower client.
+/// suitable for display in the Sunflower client.
 /// </summary>
 public class ElfSection
 {

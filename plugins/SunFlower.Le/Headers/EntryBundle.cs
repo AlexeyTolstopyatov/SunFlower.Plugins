@@ -1,4 +1,6 @@
-﻿namespace SunFlower.Le.Headers;
+﻿using Sunflower.Abstraction;
+
+namespace Sunflower.Le.Headers;
 
 public enum EntryBundleType : byte
 {
@@ -69,6 +71,8 @@ public class EntryBundle
     public byte Count { get; init; }
     public EntryBundleType Type { get; init; }
     public ushort ObjectNumber { get; init; }
+    
+    [Silent]
     public List<Entry> Entries { get; } = [];
 
     public string TypeString => Type switch

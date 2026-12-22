@@ -10,26 +10,26 @@
     </PropertyGroup>
 
   <ItemGroup>
-    <Reference Include="SunFlower.Abstractions">
-      <HintPath>..\..\..\SunFlower\src\SunFlower.Client\bin\Debug\net8.0\SunFlower.Abstractions.dll</HintPath>
+    <Reference Include="Sunflower.Abstractions">
+      <HintPath>..\..\..\Sunflower\src\Sunflower.Client\bin\Debug\net8.0\Sunflower.Abstractions.dll</HintPath>
     </Reference>
     <Reference Include="Sunflower.Dasm">
-      <HintPath>..\..\..\SunFlower\src\Sunflower.Dasm\bin\Debug\net8.0\Sunflower.Dasm.dll</HintPath>
+      <HintPath>..\..\..\Sunflower\src\Sunflower.Dasm\bin\Debug\net8.0\Sunflower.Dasm.dll</HintPath>
     </Reference>
     <Reference Include="FSharp.Core">
-      <HintPath>..\SunFlower.Ne\bin\Debug\net8.0\FSharp.Core.dll</HintPath>
+      <HintPath>..\Sunflower.Ne\bin\Debug\net8.0\FSharp.Core.dll</HintPath>
     </Reference>
   </ItemGroup>
   <ItemGroup>
-    <None Update="..\..\..\SunFlower\src\Sunflower.Dasm\opcodes286.json">
+    <None Update="..\..\..\Sunflower\src\Sunflower.Dasm\opcodes286.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Update="..\..\..\SunFlower\src\Sunflower.Dasm\opcodes386.json">
+    <None Update="..\..\..\Sunflower\src\Sunflower.Dasm\opcodes386.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\SunFlower.Ne\SunFlower.Ne.csproj" />
+    <ProjectReference Include="..\Sunflower.Ne\Sunflower.Ne.csproj" />
   </ItemGroup>
 
 </Project>

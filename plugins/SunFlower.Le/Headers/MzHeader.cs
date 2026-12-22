@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Le.Headers;
+namespace Sunflower.Le.Headers;
 
 /// <summary>
 /// Extended DOS Executable header

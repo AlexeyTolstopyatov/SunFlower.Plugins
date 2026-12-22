@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Pe.Headers;
+namespace Sunflower.Pe.Headers;
 
 /* ROM Header taken from Ghidra
  *     WORD   Magic; <-- 0x107 expected

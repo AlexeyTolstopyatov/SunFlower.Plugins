@@ -6,9 +6,9 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-using SunFlower.Le.Headers;
+using Sunflower.Le.Headers;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public static class ExternalEntryPointsExtension
 {

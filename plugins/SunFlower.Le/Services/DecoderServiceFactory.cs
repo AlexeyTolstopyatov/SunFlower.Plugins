@@ -1,4 +1,4 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // Factory for LE/LX decoder services.
 // Reads the MZ + LE/LX header magic to decide which concrete decoder to instantiate,
@@ -9,9 +9,9 @@
 //   var decoder = DecoderServiceFactory.Create(filePath);
 //   var listing = decoder.Disassemble();
 
-using SunFlower.Le.Headers;
+using Sunflower.Le.Headers;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public static class DecoderServiceFactory
 {

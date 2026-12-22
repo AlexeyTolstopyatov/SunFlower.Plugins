@@ -16,7 +16,7 @@ namespace Sunflower.Mz.Services;
 /// <summary>
 /// Disassembler factory for PC/MS-DOS relocatable executables (MZ) and .COM programs.
 /// Uses the public Managed disassembler API (Sunflower.Dasm.FlowerDasmFactory),
-/// mirroring the approach used by the SunFlower.Elf plugin.
+/// mirroring the approach used by the Sunflower.Elf plugin.
 /// </summary>
 public class DecoderFactory(IsaType mode)
 {
@@ -60,7 +60,7 @@ public class DecoderFactory(IsaType mode)
     private void DecodeDosStub(ref string path, int start, long end)
     {
         _results.AddRange([
-            $"; SunFlower.MZ.dll for protected-mode executable (at {DateTime.UtcNow})",
+            $"; Sunflower.MZ.dll for protected-mode executable (at {DateTime.UtcNow})",
             $"; [{path}]", 
             "; The DOS stub program ", 
             $"; Disassembled for {mode} including MS-DOS interrupt vectors",
@@ -162,5 +162,57 @@ public class DecoderFactory(IsaType mode)
         }
 
         return _results.ToArray();
+    }
+
+    /// <summary>
+    ///     Code-byte ranges (file offsets) for the [FlowerTarget.Highlight] overlay.
+    ///     Mirrors <see cref="Decode"/> but returns raw instruction ranges instead of text.
+    /// </summary>
+    public IReadOnlyList<(ulong FileOffset, ulong Length)> DecodeRanges(string path)
+    {
+        var ranges = new List<(ulong, ulong)>();
+
+        if (string.Equals(Path.GetExtension(path), ".COM", StringComparison.OrdinalIgnoreCase))
+        {
+            var com = MzDecoderService.ForCom(path, IsaType.I186, OpcodeMapPath, InterruptMapPath);
+            ranges.AddRange(com.AnalyseCodeRanges());
+            return ranges;
+        }
+
+        try
+        {
+            var manager = new MzDumpManager(path);
+
+            if (manager.Header.e_lfanew != 0 && manager.Header.e_lfarlc == 0x40)
+            {
+                // DOS stub of a protected-mode image: decode only the stub, rebased.
+                using var fs = File.OpenRead(path);
+                var start = (int)manager.Header.e_lfarlc;
+                var length = (int)(manager.Header.e_lfanew - manager.Header.e_lfarlc);
+                if (length > 0 && start >= 0)
+                {
+                    var stub = new byte[length];
+                    fs.Position = start;
+                    fs.ReadExactly(stub, 0, length);
+
+                    var instructions = FlowerDasmFactory.RunRecursiveWith(
+                        OpcodeMapPath, InterruptMapPath, mode, [0], stub);
+                    if (instructions is not null)
+                        foreach (var instr in instructions)
+                            ranges.Add(((ulong)(start + instr.Offset), (ulong)instr.Length));
+                }
+
+                return ranges;
+            }
+
+            var svc = MzDecoderService.ForMz(path, manager, mode, OpcodeMapPath, InterruptMapPath);
+            ranges.AddRange(svc.AnalyseCodeRanges());
+        }
+        catch
+        {
+            // ignored, mirrors Decode()
+        }
+
+        return ranges;
     }
 }

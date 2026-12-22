@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Pe.Headers;
+namespace Sunflower.Pe.Headers;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct Vb5ProjectInfo

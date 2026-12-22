@@ -1,12 +1,12 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="SunFlower.Abstractions">
-      <HintPath>..\..\..\SunFlower\src\SunFlower.Client\bin\Debug\net8.0\SunFlower.Abstractions.dll</HintPath>
+    <Reference Include="Sunflower.Abstractions">
+      <HintPath>..\..\..\Sunflower\src\Sunflower.Client\bin\Debug\net8.0\Sunflower.Abstractions.dll</HintPath>
     </Reference>
   </ItemGroup>
 </Project>

@@ -1,6 +1,6 @@
 ﻿using System.Text;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public class ImportNamesManager
 {

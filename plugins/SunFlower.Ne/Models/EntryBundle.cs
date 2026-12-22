@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Ne.Models;
+﻿namespace Sunflower.Ne.Models;
 
 public class EntryBundle(int ordinalBase, List<Entry> entries)
 {

@@ -1,6 +1,6 @@
-﻿using SunFlower.Le.Headers.Lx;
+﻿using Sunflower.Le.Headers.Lx;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public class LxPagesManager
 {

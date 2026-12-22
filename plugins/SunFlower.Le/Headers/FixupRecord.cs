@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Le.Headers;
+﻿namespace Sunflower.Le.Headers;
 
 /// <summary>
 /// LE Fixup Address Type (Atp) - first byte of fixup record

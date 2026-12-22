@@ -8,7 +8,7 @@
 // @creator: atolstopyatov2017@vk.com
 using System.Runtime.InteropServices;
 
-namespace SunFlower.Unix.Format;
+namespace Sunflower.Unix.Format;
 /// <summary>
 /// Defines available 
 /// </summary>

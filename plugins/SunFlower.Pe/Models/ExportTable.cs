@@ -1,6 +1,6 @@
-﻿using SunFlower.Pe.Headers;
+﻿using Sunflower.Pe.Headers;
 
-namespace SunFlower.Pe.Models;
+namespace Sunflower.Pe.Models;
 
 public class ExportTable
 {

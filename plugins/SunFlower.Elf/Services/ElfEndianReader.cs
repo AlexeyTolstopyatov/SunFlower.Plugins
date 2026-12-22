@@ -1,7 +1,7 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Text;
 
-namespace SunFlower.Elf.Services;
+namespace Sunflower.Elf.Services;
 
 ///
 /// CoffeeLake 2026-*

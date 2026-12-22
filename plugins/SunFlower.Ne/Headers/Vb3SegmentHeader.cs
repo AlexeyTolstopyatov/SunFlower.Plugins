@@ -1,6 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 
-namespace SunFlower.Ne.Headers;
+namespace Sunflower.Ne.Headers;
 
 // Type Vb3CodeSegment
 //  sUnknown1 As String * 1

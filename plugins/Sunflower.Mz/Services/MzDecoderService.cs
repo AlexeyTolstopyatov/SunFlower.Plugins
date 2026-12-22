@@ -21,7 +21,7 @@ namespace Sunflower.Mz.Services;
 /// Recursive-descent disassembler for MS-DOS real-mode programs (MZ / COM).
 /// Built on top of the public Managed disassembler API
 /// (<see cref="Sunflower.Dasm.FlowerDasmFactory"/>), mirroring the approach
-/// used by the SunFlower.Elf plugin.
+/// used by the Sunflower.Elf plugin.
 /// </summary>
 public sealed class MzDecoderService
 {
@@ -126,11 +126,35 @@ public sealed class MzDecoderService
         return _results.ToArray();
     }
 
+    /// <summary>
+    ///     File ranges of every reachable instruction, in raw file-offset space.
+    ///     (For MZ/COM the decoder operates on the whole file, so instr.Offset is
+    ///     already a file offset.) Produced for the [FlowerTarget.Highlight] overlay.
+    /// </summary>
+    public IReadOnlyList<(ulong FileOffset, ulong Length)> AnalyseCodeRanges()
+    {
+        var seeds = new SortedSet<int> { _codeStartFile };
+        AddFarCallPeekSeeds(seeds);
+        AddDataPointerSeeds(seeds);
+
+        if (DiscoverDataProcedures)
+            AddPrologueSeeds(seeds);
+
+        var (instructions, jumpTableBytes) = RunAnalysisLoop(seeds);
+        var reachable = RunRecursiveDescent(instructions, seeds, jumpTableBytes);
+
+        return instructions
+            .Where(i => reachable.Contains(i.Offset))
+            .OrderBy(i => i.Offset)
+            .Select(i => ((ulong)i.Offset, (ulong)i.Length))
+            .ToList();
+    }
+
     private void EmitHeader()
     {
         _results.AddRange([
             $";        This file is **generated** at {DateTime.UtcNow:u}UTC ",
-            $"; Processed by SunFlower.Mz.dll; CoffeeLake (C) 2026-*",
+            $"; Processed by Sunflower.Mz.dll; CoffeeLake (C) 2026-*",
             $"; CPU Instruction set:    {_mode}",
             $"; Load ImageBase:         0x{_fileBase:X}",
             $"; Entry Point:            0x{_codeStartFile:X4}",

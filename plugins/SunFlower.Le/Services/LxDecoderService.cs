@@ -1,4 +1,4 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // LX decoder: thin layer over DecoderServiceBase.
 // Only LX-specific page reading and Object property access are implemented here.
@@ -8,11 +8,11 @@
 // and DataSize for the last page, while LE uses (LongPageIndex - 1) * pageSize
 // and e32_lastpagesize.
 
-using SunFlower.Le.Headers;
-using SunFlower.Le.Headers.Lx;
-using Object = SunFlower.Le.Headers.Lx.Object;
+using Sunflower.Le.Headers;
+using Sunflower.Le.Headers.Lx;
+using Object = Sunflower.Le.Headers.Lx.Object;
 
-namespace SunFlower.Le.Services;
+namespace Sunflower.Le.Services;
 
 public partial class LxDecoderService : DecoderServiceBase
 {
@@ -101,6 +101,25 @@ public partial class LxDecoderService : DecoderServiceBase
 
         return buf;
     }
-}
 
+    protected override bool TryGetPageFileInfo(FileObject obj, int objPageIndex, out ulong fileOffset, out int byteCount)
+    {
+        fileOffset = 0;
+        byteCount = 0;
+
+        var startLogical = (int)GetObjectPageMapIndex(obj) - 1;
+        if (startLogical < 0 || startLogical + objPageIndex >= _dump.Pages.Length)
+            return false;
+
+        var page = _dump.Pages[startLogical + objPageIndex];
+        var pageType = page.Flags & 0x03;
+        if (pageType is not (0 or 3))
+            return false;
+
+        fileOffset = (ulong)(_dump.LxHeader.e32_datapage + (page.PageOffset << _pageShift));
+        byteCount = page.DataSize > 0 ? page.DataSize : (ushort)PageSize;
+        if (byteCount <= 0) byteCount = PageSize;
+        return true;
+    }
+}
 

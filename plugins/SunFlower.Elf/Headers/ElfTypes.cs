@@ -1,4 +1,4 @@
-// CoffeeLake (C) 2026-*
+﻿// CoffeeLake (C) 2026-*
 //
 // The ElfTypes.cs represents ELF constants, enums and flags
 // shared between ELF32 and ELF64 parsers.
@@ -7,7 +7,7 @@
 // @creator: atolstopyatov2017@vk.com
 //
 
-namespace SunFlower.Elf.Headers;
+namespace Sunflower.Elf.Headers;
 
 /// <summary> e_ident indices </summary>
 public static class ElfIdentConst

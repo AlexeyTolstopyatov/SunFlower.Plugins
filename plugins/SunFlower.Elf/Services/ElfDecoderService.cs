@@ -13,10 +13,10 @@ using System.Globalization;
 using System.Text;
 using Sunflower.Dasm;
 using Sunflower.Dasm.Managed;
-using SunFlower.Elf.Headers;
-using SunFlower.Elf.Models;
+using Sunflower.Elf.Headers;
+using Sunflower.Elf.Models;
 
-namespace SunFlower.Elf.Services;
+namespace Sunflower.Elf.Services;
 
 internal sealed record DecodedSection(
     int Number,
@@ -149,7 +149,7 @@ public sealed class ElfDecoderService
         foreach (var t in instr.Targets)
         {
             if (t is ManagedMemoryTarget mt
-                && ResolveMemoryVa(section, instr, mt.Memory.RawText) is { } va
+                && ResolveMemoryVa(section, instr, mt.Memory) is { } va
                 && va >= section.Address
                 && va - section.Address <= int.MaxValue)
             {
@@ -257,6 +257,58 @@ public sealed class ElfDecoderService
         }
 
         return result.ToArray();
+    }
+
+    /// <summary>
+    ///     File ranges of every reachable instruction across executable sections,
+    ///     in raw file-offset space (section.Offset + section-relative offset).
+    ///     Produced for the [FlowerTarget.Highlight] code-bytes overlay.
+    /// </summary>
+    public IReadOnlyList<(ulong FileOffset, ulong Length)> GetCodeRanges()
+    {
+        _labelByVa.Clear();
+        var ranges = new List<(ulong, ulong)>();
+
+        var execSections = _info.Sections
+            .Select((s, idx) => (Section: s, Index: idx))
+            .Where(t => t.Section.IsExecutable)
+            .OrderBy(t => t.Section.Address)
+            .ToArray();
+
+        foreach (var (section, index) in execSections)
+        {
+            var bytes = ReadSectionBytes(section);
+            if (bytes.Length == 0) continue;
+
+            var sectionNumber = index;
+            var seeds = CollectSeeds(sectionNumber, section, bytes);
+            if (seeds.Count == 0 && bytes.Length <= 0x1000)
+                seeds.Add(0);
+            if (seeds.Count == 0) continue;
+
+            IReadOnlyList<ManagedInstructionDescriptor> instructions;
+            SortedSet<int> bridgeEntries;
+            try
+            {
+                (instructions, bridgeEntries) = Decode(bytes, seeds);
+            }
+            catch
+            {
+                continue;
+            }
+
+            var allSeeds = new SortedSet<int>(seeds);
+            allSeeds.UnionWith(bridgeEntries);
+
+            var reachable = RunRecursiveDescent(instructions, allSeeds);
+
+            foreach (var instr in instructions
+                         .Where(i => reachable.Contains(i.Offset))
+                         .OrderBy(i => i.Offset))
+                ranges.Add((section.Offset + (ulong)instr.Offset, (ulong)instr.Length));
+        }
+
+        return ranges;
     }
 
     /// <summary>
@@ -856,7 +908,7 @@ public sealed class ElfDecoderService
         // Memory operand: GOT / symbol resolution (x86-specific)
         if (op is ManagedMemoryOperand mem)
         {
-            var va = ResolveMemoryVa(section, instr, mem.Memory.RawText);
+            var va = ResolveMemoryVa(section, instr, mem.Memory);
             if (va is not null)
             {
                 if (_gotToImport.TryGetValue(va.Value, out var imp))
@@ -877,50 +929,21 @@ public sealed class ElfDecoderService
         return OperandFormatting.FormatOperand(TargetArchitecture, instr.Offset, op);
     }
 
-    /// <summary> Parse memory operand text and compute effective VA when possible. </summary>
-    private static ulong? ResolveMemoryVa(ElfSection section, ManagedInstructionDescriptor instr, string memText)
+    /// <summary> Resolve a structured memory reference to an effective VA when possible. </summary>
+    private static ulong? ResolveMemoryVa(
+        ElfSection section, ManagedInstructionDescriptor instr, ManagedMemoryReference mem)
     {
-        if (string.IsNullOrEmpty(memText)) return null;
-
-        // RIP-relative x86-64
-        // [rip+0x...] or [rip-0x...] (or with extra base/index - give up)
-        var idx = memText.IndexOf("rip", StringComparison.OrdinalIgnoreCase);
-        if (idx >= 0)
+        // RIP-relative x86-64: Base = "RIP", Displacement = raw signed disp32.
+        if (!string.IsNullOrEmpty(mem.Base) &&
+            mem.Base.Equals("RIP", StringComparison.OrdinalIgnoreCase))
         {
-            var rest = memText[(idx + 3)..];
-            var plus = rest.IndexOf('+');
-            var minus = rest.IndexOf('-');
-            var sign = plus >= 0 
-                ? 1 
-                : minus >= 0 
-                    ? -1 
-                    : 0;
-            
-            if (sign == 0) 
-                return null;
-            
-            var cut = sign > 0 
-                ? plus 
-                : minus;
-            var dispStr = rest[(cut + 1)..].TrimEnd(']', ' ');
-            if (!ulong.TryParse(dispStr.Replace("0x", ""),
-                    NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var disp))
-                return null;
-
             var rip = section.Address + (ulong)(instr.Offset + instr.Length);
-            return sign > 0 ? rip + disp : rip - disp;
+            return unchecked(rip + (ulong)mem.Displacement);
         }
 
-        // Absolute
-        // [0x...]
-        if (memText.StartsWith("[0x", StringComparison.OrdinalIgnoreCase))
-        {
-            var end = memText.IndexOf(']');
-            if (end < 0) return null;
-            var hex = memText[3..end];
-            if (ulong.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var va))
-                return va;
-        }
+        // Absolute [disp32]: no base and no index.
+        if (string.IsNullOrEmpty(mem.Base) && string.IsNullOrEmpty(mem.Index))
+            return unchecked((ulong)mem.Displacement);
 
         return null;
     }

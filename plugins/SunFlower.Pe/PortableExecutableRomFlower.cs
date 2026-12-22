@@ -13,11 +13,11 @@
 // @local_machine: atvlg
 // @creator: atolstopyatov2017@vk.com
 
-using SunFlower.Abstractions;
-using SunFlower.Pe.Headers;
-using SunFlower.Pe.Services;
+using Sunflower.Abstractions;
+using Sunflower.Pe.Headers;
+using Sunflower.Pe.Services;
 
-namespace SunFlower.Pe;
+namespace Sunflower.Pe;
 
 [FlowerVersionContract(5, 0, 0)]
 [Flower(FlowerTarget.Data, "md")]
@@ -46,8 +46,20 @@ public class PortableExecutableRomFlower : IFlower
     )]
     public PeSection[] Sections { get; set; } = [];
 
-
-    public Task CreateAsync(string filePath) => Task.Run(() => 
+    /// <summary>
+    /// This plugin is under construction and tested for new 5.0 Flower API.
+    /// Actual request parameters here isn't right yet. 
+    /// </summary>
+    /// <param name="fileBytes"></param>
+    /// <param name="debug"></param>
+    /// <param name="iters"></param>
+    /// <returns></returns>
+    /// <exception cref="NotImplementedException"></exception>
+    public Task CreateAsync(
+        [FlowerInput(source: "src", "Source File Path")] byte[] fileBytes,
+        [FlowerInput(source: "debug", "Custom .pdb File bytes")] byte[]? debug,
+        [FlowerInput("iters", "Iteration Count")] int? iters
+    ) => Task.Run(() => 
         throw new NotImplementedException("This plugin is under construction!"));
 
     public string Name => "$PE ROM Generate MDBook";

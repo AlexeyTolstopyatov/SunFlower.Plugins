@@ -1,4 +1,4 @@
-﻿namespace SunFlower.Pe.Headers;
+﻿namespace Sunflower.Pe.Headers;
 
 public struct PeImportDescriptor
 {

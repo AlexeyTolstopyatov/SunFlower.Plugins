@@ -1,7 +1,7 @@
-﻿using SunFlower.Le.Services;
-using SunFlower.Pe.Services;
+﻿using Sunflower.Le.Services;
+using Sunflower.Pe.Services;
 
-namespace SunFlower.Debug;
+namespace Sunflower.Debug;
 
 class Program
 {
