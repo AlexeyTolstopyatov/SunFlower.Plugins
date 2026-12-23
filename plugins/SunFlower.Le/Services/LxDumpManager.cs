@@ -1,5 +1,6 @@
 ﻿using Sunflower.Le.Headers;
 using Sunflower.Le.Headers.Lx;
+using Sunflower.Le.Models;
 using EntryBundle = Sunflower.Le.Headers.EntryBundle;
 
 namespace Sunflower.Le.Services;
@@ -16,9 +17,11 @@ public class LxDumpManager : UnsafeManager
     public FixupRecord[] FixupRecords { get; }
     public FixupPageRecord[] FixupPageOffsets { get; }
     public ImportRecord[] ImportRecords { get; }
-    private uint _offset;
+    public Resource[] Resources { get; }
+    
+    private readonly uint _offset;
 
-    public uint Offset(uint addr) => _offset + addr;
+    private uint Offset(uint addr) => _offset + addr;
     
     public LxDumpManager(string path)
     {
@@ -35,7 +38,7 @@ public class LxDumpManager : UnsafeManager
         
         if (LxHeader.e32_magic != 0x584c && LxHeader.e32_magic != 0x4c58)
             throw new NotSupportedException("Doesn't have 'LX' magic");
-    
+        
         var namesTables = new NamesTablesManager(reader, Offset(LxHeader.e32_restab), LxHeader.e32_nrestab);
         var importNames = new ImportNamesManager(reader, Offset(LxHeader.e32_impmod), LxHeader.e32_impmodcnt);
         var entryTable = new EntryTableManager(reader, Offset(LxHeader.e32_enttab), namesTables.ResidentNames, namesTables.NonResidentNames, importNames.ImportingModules, Offset(LxHeader.e32_impproc));
@@ -50,18 +53,37 @@ public class LxDumpManager : UnsafeManager
 
         var expandedFixupRecords = FixupChainExpander.Expand(
             fixupRecords, reader, pageFileOffsets);
-        
         var imports = new ImportsByFixupsManager().GetImportsByFixups(reader, expandedFixupRecords, importNames.ImportingModules.ToArray(), Offset(LxHeader.e32_impproc));
+        
+        Objects = [..objectTable.Objects];
+        Pages = [..pagesTable.Pages];
+        
+        var resourceManager = new ResourceManager(reader, Offset(LxHeader.e32_rsrctab), LxHeader.e32_rsrccnt,
+            GetPhysicalOffset);
         
         NonResidentNames = [..namesTables.NonResidentNames];
         ResidentNames = [..namesTables.ResidentNames];
         EntryBundles = [..entryTable.EntryBundles];
-        Objects = [..objectTable.Objects];
         FixupPageOffsets = [..fixupPageOffsets];
-        Pages = [..pagesTable.Pages];
         FixupRecords = [..expandedFixupRecords];
         ImportRecords = [..imports];
+        Resources = resourceManager.Resources;
         
         reader.Close();
+    }
+
+    internal long GetPhysicalOffset(ushort objectNumber, long rva)
+    {
+        // file_offset = page_data_off + offset_in_page;
+        // 0: Legal physical page (preload/demand). File offset = data_pages_offset + (PAGE_DATA_OFFSET << page_offset_shift).
+        // 1: Iterated data page. File offset = object_iter_pages_offset + (PAGE_DATA_OFFSET << page_offset_shift).
+        if (Pages.Length == 0 || Objects.Length == 0) 
+            return 0;
+        if (objectNumber == 0)
+            return 0;
+        
+        var pageNumber = Objects[objectNumber - 1].PageMapIndex;
+        var pageOffset = Pages[(int)pageNumber - 1].PageOffset;
+        return LxHeader.e32_datapage + (pageOffset << (int)LxHeader.e32_pageshift) + rva;
     }
 }

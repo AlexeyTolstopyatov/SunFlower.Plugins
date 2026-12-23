@@ -1,4 +1,4 @@
-﻿//
+//
 // CoffeeLake (C) 2026-*
 // 
 // The PortableExecutableFlower.cs represents pure PE32/+ dumping plugin
@@ -18,6 +18,8 @@ namespace Sunflower.Pe;
 [FlowerVersionContract(5, 0, 0)]
 public class PortableExecutableFlower : IFlower
 {
+    private PeDumpManager? _manager;
+    
     [Seed(
         name: "Portable Executable Header",
         description: "COFF header or file header is a mandatory structure in all `PE` modules\r\n" +
@@ -113,13 +115,16 @@ public class PortableExecutableFlower : IFlower
     
     public Task CreateAsync(string filePath) => Task.Run(() =>
     {
-        PeDumpManager dumpManager = new(filePath);
+        // TODO: reminder of data directories + resources
+        // TODO: Managed CLR executables
+        // TODO: Golang executables
+        _manager = new(filePath);
         
-        PeExportsManager exportsManager = new(dumpManager.ImageDetails, filePath);
-        PeImportsManager importsManager = new(dumpManager.ImageDetails, filePath);
-        PeDelayImportsManager delayImportsManager = new(dumpManager.ImageDetails, filePath);
-        PeBoundImportsManager boundImportsManager = new(dumpManager.ImageDetails, filePath);
-        PeTlsManager tlsManager = new(dumpManager.ImageDetails, filePath);
+        PeExportsManager exportsManager = new(_manager.ImageDetails, filePath);
+        PeImportsManager importsManager = new(_manager.ImageDetails, filePath);
+        PeDelayImportsManager delayImportsManager = new(_manager.ImageDetails, filePath);
+        PeBoundImportsManager boundImportsManager = new(_manager.ImageDetails, filePath);
+        PeTlsManager tlsManager = new(_manager.ImageDetails, filePath);
 
         exportsManager.Dump();
         importsManager.Dump();
@@ -127,42 +132,47 @@ public class PortableExecutableFlower : IFlower
         boundImportsManager.Dump();
         tlsManager.Dump();
         
-        FileHeader = dumpManager.FileHeader;
-        OptionalHeader = dumpManager.OptionalHeader;
-        Directories = dumpManager.Directories;
-        Sections = dumpManager.PeSections;
-        Anomalies = [..dumpManager.Anomalies];
-        RichHeader = dumpManager.RichHeader;
-        ToolkitTable = [..dumpManager.RichHeader.Items];
+        FileHeader = _manager.FileHeader;
+        OptionalHeader = _manager.OptionalHeader;
+        Directories = _manager.Directories;
+        Sections = _manager.PeSections;
+        Anomalies = [.._manager.Anomalies];
+        RichHeader = _manager.RichHeader;
+        ToolkitTable = [.._manager.RichHeader.Items];
         ExportDirectory = exportsManager.ExportTable.ExportDirectory;
         Exports = exportsManager.ExportTable.Functions.ToArray();
         Imports = importsManager.ImportNameTable.Modules
             .SelectMany(x => x.Functions)
             .ToArray();
 
-        var di = delayImportsManager.DelayImportTable.Modules.Select(GetDelayImportDescriptors).ToArray();
-        
-        DelayImports = Seed.Section("Delayed Imports", [
-            Seed.Text(
-                "Delay-loaded imports (data directory 13). These DLLs are not resolved at\r\n" +
-                "process start: the image reaches them through a helper on first use, so they\r\n" +
-                "are an extra set of call targets for a disassembler. A non-zero descriptor\r\n" +
-                "time stamp means the ImportAddressTable was bound ahead of time."
-            ),
-            ..di
-        ]);
-        
-        var bi = boundImportsManager.BoundImportTable.Modules.Select(GetBoundImportDescriptors).ToArray();
-        BoundImports = Seed.Section("Bound Imports", [
-            Seed.Text(
-                "Bound imports (data directory #11). The list of DLLs this image was linked\r\n" +
-                "against with a recorded time/date stamp: the loader may skip rewriting the ImportAddressTable\r\n" +
-                "when the on-disk library still matches. It makes the expected dependency\r\n" +
-                "versions explicit and exposes transitive forwarder references."    
-            ),
-            ..bi
-        ]);
+        if (delayImportsManager.DelayImportTable.Modules.Count > 0)
+        {
+            var di = delayImportsManager.DelayImportTable.Modules.Select(GetDelayImportDescriptors).ToArray();
+            DelayImports = Seed.Section("Delayed Imports", [
+                Seed.Text(
+                    "Delay-loaded imports (data directory 13). These DLLs are not resolved at\r\n" +
+                    "process start: the image reaches them through a helper on first use, so they\r\n" +
+                    "are an extra set of call targets for a disassembler. A non-zero descriptor\r\n" +
+                    "time stamp means the ImportAddressTable was bound ahead of time."
+                ),
+                ..di
+            ]);
+        }
 
+        if (boundImportsManager.BoundImportTable.Modules.Count > 0)
+        {
+            var bi = boundImportsManager.BoundImportTable.Modules.Select(GetBoundImportDescriptors).ToArray();
+            BoundImports = Seed.Section("Bound Imports", [
+                Seed.Text(
+                    "Bound imports (data directory #11). The list of DLLs this image was linked\r\n" +
+                    "against with a recorded time/date stamp: the loader may skip rewriting the ImportAddressTable\r\n" +
+                    "when the on-disk library still matches. It makes the expected dependency\r\n" +
+                    "versions explicit and exposes transitive forwarder references."
+                ),
+                ..bi
+            ]);
+        }
+        
         TlsDirectory = tlsManager.TlsDirectory;
     });
 
@@ -178,6 +188,56 @@ public class PortableExecutableFlower : IFlower
             SeedNode.NewDataTable(FlowerReflection.ListToDataTable(dim.Functions))
         ]);
     
+    [FlowerConvert("VA -> RVA", Description = "Portable Executable: virtual address to relative virtual address (RVA = VA - ImageBase)")]
+    public Task<ulong> VaToRva([FlowerInput] ulong va) =>
+        Task.FromResult(va - _manager!.ImageDetails.ImageBase64);
+
+    [FlowerConvert("RVA -> VA", Description = "Portable Executable: relative virtual address to virtual address (VA = RVA + ImageBase)")]
+    public Task<ulong> RvaToVa([FlowerInput] ulong rva) =>
+        Task.FromResult(rva + _manager!.ImageDetails.ImageBase64);
+
+    [FlowerConvert("RVA -> File Offset", Description = "Portable Executable: relative virtual address to raw file offset")]
+    public Task<long> RvaToFileOffset([FlowerInput] ulong rva) =>
+        Task.FromResult(RvaToOffset(rva));
+
+    [FlowerConvert("File Offset -> RVA", Description = "Portable Executable: raw file offset to relative virtual address")]
+    public Task<ulong> FileOffsetToRva([FlowerInput] ulong fileOffset) =>
+        Task.FromResult(OffsetToRva(fileOffset));
+
+    [FlowerConvert("VA -> File Offset", Description = "Portable Executable: virtual address to raw file offset")]
+    public Task<long> VaToFileOffset([FlowerInput] ulong va) =>
+        Task.FromResult(RvaToOffset(va - _manager!.ImageDetails.ImageBase64));
+
+    [FlowerConvert("File Offset -> VA", Description = "Portable Executable: raw file offset to virtual address")]
+    public Task<ulong> FileOffsetToVa([FlowerInput] ulong fileOffset) =>
+        Task.FromResult(OffsetToRva(fileOffset) + _manager!.ImageDetails.ImageBase64);
+
+    private long RvaToOffset(ulong rva)
+    {
+        foreach (var s in _manager!.PeSections)
+        {
+            var span = Math.Max(s.VirtualSize, s.SizeOfRawData);
+            if (rva >= s.VirtualAddress && rva < s.VirtualAddress + span)
+            {
+                var delta = rva - s.VirtualAddress;
+                if (delta >= s.SizeOfRawData)
+                    return -1; // virtual-only padding (.bss has no on-disk bytes)
+                return (long)(s.PointerToRawData + delta);
+            }
+        }
+        return (long)rva; // headers map 1:1
+    }
+
+    private ulong OffsetToRva(ulong fileOffset)
+    {
+        foreach (var s in _manager!.PeSections)
+        {
+            if (fileOffset >= s.PointerToRawData && fileOffset < s.PointerToRawData + s.SizeOfRawData)
+                return s.VirtualAddress + (fileOffset - s.PointerToRawData);
+        }
+        return fileOffset; // headers map 1:1
+    }
+
 
     public string Name => "PE Generate MDBook";
 }

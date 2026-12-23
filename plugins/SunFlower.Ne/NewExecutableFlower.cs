@@ -13,10 +13,12 @@ using Sunflower.Ne.Services;
 
 namespace Sunflower.Ne;
 
-[Flower(FlowerTarget.Data)]
+[Flower(FlowerTarget.Data, ".md")]
 [FlowerVersionContract(5, 0, 0)]
 public class NewExecutableFlower : IFlower
 {
+    private NeDumpManager? _manager;
+    
     [Seed(
         name: "New Executable Header",
         description: "The segmented New Executable is a deprecated module format\r\n" +
@@ -63,22 +65,29 @@ public class NewExecutableFlower : IFlower
     
     public Task CreateAsync(string filePath) => Task.Run(() =>
     {
-        var manager = new NeDumpManager(filePath);
+        _manager = new NeDumpManager(filePath);
 
-        Header = manager.NeHeader;
-        Segments = manager.Segments.ToArray();
+        Header = _manager.NeHeader;
+        Segments = _manager.Segments.ToArray();
         
-        Entries = manager.EntryBundles
+        Entries = _manager.EntryBundles
             .SelectMany(x => x.EntryPoints)
             .Where(x => x.Type != "Unused")
             .ToArray();
         
-        ResidentNames = manager.ResidentNames.ToArray();
-        NonResidentNames = manager.NonResidentNames.ToArray();
-        Imports = manager.ImportModels
+        ResidentNames = _manager.ResidentNames.ToArray();
+        NonResidentNames = _manager.NonResidentNames.ToArray();
+        Imports = _manager.ImportModels
             .SelectMany(x => x.Value)
             .ToArray();
     });
+    
+    [FlowerConvert("Segment Far -> File Offset", "Convert NE segment pointers to file offsets")]
+    public Task<long> SegmentPointerToFileOffset(
+        [FlowerInput] ushort segmentNumber,
+        [FlowerInput] long offset
+    ) => Task.FromResult(_manager?.GetFileOffset(segmentNumber, offset) ?? 0);
+
     
     public string Name => "NE Generate MDBook";
 }

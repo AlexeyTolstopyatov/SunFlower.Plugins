@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using Sunflower.Pe.Headers;
 using Sunflower.Pe.Models;
 using Directory = Sunflower.Pe.Models.Directory;
@@ -297,5 +297,20 @@ public class PeDumpManager : UnsafeManager
 
         var start = (ulong)section.VirtualAddress;
         return rva >= start && rva < start + span;
+    }
+
+    private long RvaToOffset(uint rva)
+    {
+        foreach (var t in PeSections)
+        {
+            if (!WithinSection(t, rva))
+                continue;
+
+            var delta = rva - t.VirtualAddress;
+            if (delta >= t.SizeOfRawData)
+                return -1; // virtual-only padding (no on-disk bytes)
+            return (long)(t.PointerToRawData + delta);
+        }
+        return (long)rva; // headers map 1:1
     }
 }

@@ -1,4 +1,4 @@
-﻿// CoffeeLake (C) 2026-*
+// CoffeeLake (C) 2026-*
 //
 // The ElfFlower.cs represents pure ELF32/ELF64 dumping plugin.
 // Mirrors Sunflower.Pe.PortableExecutableFlower but for the ELF format.
@@ -18,6 +18,8 @@ namespace Sunflower.Elf;
 [FlowerVersionContract(5, 0, 0)]
 public class ElfFlower : IFlower
 {
+    private ElfDumpManager? _dump;
+
     [Seed(
         name: "ELF Header",
         description: "The ELF file header identifies the object as an executable, shared object, " +
@@ -63,6 +65,7 @@ public class ElfFlower : IFlower
     public Task CreateAsync(string filePath) => Task.Run(() =>
     {
         var dump = new ElfDumpManager(filePath);
+        _dump = dump;
         
         ElfHeader = new ElfHeaderInfo
         {
@@ -82,6 +85,51 @@ public class ElfFlower : IFlower
         Symbols = dump.Symbols;
         DynamicEntries = dump.DynamicEntries;
     });
+
+    [FlowerConvert("VA → File Offset", Description = "ELF: virtual address to raw file offset (segments first, then sections)")]
+    public Task<long> VaToFileOffset([FlowerInput] ulong va) =>
+        Task.FromResult(VaToOffset(va));
+
+    [FlowerConvert("File Offset → VA", Description = "ELF: raw file offset to virtual address (sections first, then segments)")]
+    public Task<ulong> FileOffsetToVa([FlowerInput] ulong fileOffset) =>
+        Task.FromResult(OffsetToVa(fileOffset));
+
+    private long VaToOffset(ulong va)
+    {
+        foreach (var seg in _dump!.Segments)
+        {
+            if (va >= seg.VirtualAddress && va < seg.VirtualAddress + seg.MemorySize)
+            {
+                var delta = va - seg.VirtualAddress;
+                if (delta >= seg.FileSize)
+                    return -1; // .bss / memory-only
+                return (long)(seg.Offset + delta);
+            }
+        }
+
+        foreach (var s in _dump.Sections)
+        {
+            if (va >= s.Address && va < s.Address + s.Size)
+                return (long)(s.Offset + (va - s.Address));
+        }
+        return -1;
+    }
+
+    private ulong OffsetToVa(ulong fileOffset)
+    {
+        foreach (var s in _dump!.Sections)
+        {
+            if (fileOffset >= s.Offset && fileOffset < s.Offset + s.Size)
+                return s.Address + (fileOffset - s.Offset);
+        }
+
+        foreach (var seg in _dump.Segments)
+        {
+            if (fileOffset >= seg.Offset && fileOffset < seg.Offset + seg.FileSize)
+                return seg.VirtualAddress + (fileOffset - seg.Offset);
+        }
+        return fileOffset;
+    }
 
     public string Name => "ELF Generate MDBook";
 }

@@ -36,6 +36,7 @@ using Sunflower.Le.Services;
 // @creator: atolstopyatov2017@vk.com
 //
 using Sunflower.Le.Headers.Lx;
+using Sunflower.Le.Models;
 using Entry = Sunflower.Le.Models.Entry;
 using Object = Sunflower.Le.Headers.Lx.Object;
 
@@ -45,6 +46,8 @@ namespace Sunflower.Le;
 [FlowerVersionContract(5, 0, 0)]
 public class Os2v2ExecutableFlower : IFlower
 {
+    private LxDumpManager? _manager;
+    
     [Seed(
         name: "Linear Executable Header",
         description: "Linear Executable is an executable file format in the EXE family. " +
@@ -99,14 +102,27 @@ public class Os2v2ExecutableFlower : IFlower
     )]
     public ImportRecord[] ImportNames { get; private set; } = [];
 
+    [Seed(
+        name: "Resource Table",
+        description: "The resource table is an array of resource table entries. \n" +
+                     "Each resource table entry contains a \n`type ID` and `name ID`. \n" +
+                     "These entries are used to locate resource objects contained in the \n" +
+                     "Object table. The number of entries in the resource table is defined by the Resource Table \n" +
+                     "Count located in the linear EXE header. More than one resource may be contained within a \n" +
+                     "single object. Resource table entries are in a sorted order, (ascending, by Resource Name \n" +
+                     "ID within the Resource Type ID). This allows the `DosGetResource` API function to use a \n" +
+                     "binary search when looking up a resource in a 32-bit module instead of the linear search \n" +
+                     "being used in the current 16-bit module.\n")] 
+    public Resource[] Resources { get; private set; } = [];
+    
     public async Task CreateAsync(string filePath)
     {
         await Task.Run(async () =>
         {
-            LxDumpManager manager = new(filePath);
-            Header = manager.LxHeader;
-            Pages = manager.Pages;
-            Objects = manager.Objects
+            _manager = new(filePath);
+            Header = _manager.LxHeader;
+            Pages = _manager.Pages;
+            Objects = _manager.Objects
                 .Select(x => new Object(x))
                 .ToArray();
             
@@ -114,18 +130,29 @@ public class Os2v2ExecutableFlower : IFlower
             bundles.Add(SeedNode.NewText(
                 "Entry table is a huge structure divided by entry point bundles"
             ));
-            for (var i = 0; i < manager.EntryBundles.Length; ++i)
+            for (var i = 0; i < _manager.EntryBundles.Length; ++i)
             {
-                bundles.Add(await CollectEntryBundleNode(manager.EntryBundles[i], i + 1));
+                bundles.Add(await CollectEntryBundleNode(_manager.EntryBundles[i], i + 1));
             }
 
             EntryTable = Seed.Section("Entry Point Table", bundles);
-            
-            ResidentNames = manager.ResidentNames;
-            NonResidentNames = manager.NonResidentNames;
-            ImportNames = manager.ImportRecords;
+
+            Resources = _manager.Resources;
+            ResidentNames = _manager.ResidentNames;
+            NonResidentNames = _manager.NonResidentNames;
+            ImportNames = _manager.ImportRecords;
         });
     }
+
+    [FlowerConvert(
+        "Module Ptr -> File Offset",
+        "Convert module far pointer based on registered module memory pages into raw file offset"
+    )]
+    public Task<long> ObjectOffsetToFileOffset(
+        [FlowerInput] ushort objectNumber,
+        [FlowerInput] long offset
+    ) => Task.FromResult(_manager?.GetPhysicalOffset(objectNumber, offset) ?? 0);
+
     /// <summary>
     /// Compiles given entry bundle 
     /// </summary>

@@ -118,4 +118,12 @@ public class NeDumpManager : UnsafeManager
 
         reader.Close();
     }
+
+    public long GetFileOffset(ushort segmentNumber, long offset)
+    {
+        if (segmentNumber < 1)
+            return 0L;
+        
+        return Segments[segmentNumber].FileOffset * (1 << NeHeader.NE_Alignment) + offset;
+    }
 }

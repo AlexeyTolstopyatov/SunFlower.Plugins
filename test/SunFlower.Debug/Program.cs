@@ -10,8 +10,14 @@ class Program
         //DecodeWindows9xExecutable();
         //DecodeOs2Executable();
         //DecodeElf32();
+        DumpResources();
     }
 
+    private static void DumpResources()
+    {
+        var mgr = new LxDumpManager(@"F:\install.exe");
+        var a = mgr.Resources;
+    }
     private static void DecodeOs2Executable()
     {
         var dest = @"D:\TEST\IBM_OS220\DOSCALL1.DLL";

@@ -1,5 +1,7 @@
 ﻿using Sunflower.Le.Headers;
 using Sunflower.Le.Headers.Le;
+using Sunflower.Le.Models;
+using Entry = Sunflower.Le.Headers.Entry;
 using EntryBundle = Sunflower.Le.Headers.EntryBundle;
 using ObjectPage = Sunflower.Le.Models.Le.ObjectPage;
 
@@ -16,6 +18,7 @@ public class LeDumpManager : UnsafeManager
     public ObjectPage[] Pages { get; }
     public FixupRecord[] FixupRecords { get; }
     public FixupPageRecord[] FixupPageOffsets { get; }
+    public Resource[] Resources { get; }
     public ImportRecord[] ImportRecords { get; }
     public readonly ObjectPageOffsetPair[] ObjectsOffsets;
     public VxdHeader VxdHeader { get; set; }
@@ -61,21 +64,24 @@ public class LeDumpManager : UnsafeManager
         var pageFileOffsets = pagesTable.Pages
             .Select(p => (long)(LeHeader.e32_datapage + (p.Page.LongPageIndex - 1) * LeHeader.e32_pagesize))
             .ToList();
+        
+        Objects = [..objectTable.Objects];
+        Pages = [..pagesTable.Pages];
 
         var expandedFixupRecords = FixupChainExpander.Expand(fixupRecords, reader, pageFileOffsets);
         var imports = new ImportsByFixupsManager().GetImportsByFixups(reader, expandedFixupRecords, [..importNames.ImportingModules], Offset(LeHeader.e32_impproc));
-        
+        var resourceManager =
+            new ResourceManager(reader, Offset(LeHeader.e32_rsrctab), LeHeader.e32_rsrccnt, GetPhysicalOffset);
         NonResidentNames = [..namesTables.NonResidentNames];
         ResidentNames = [..namesTables.ResidentNames];
         EntryBundles = [..entryTable.EntryBundles];
-        Objects = [..objectTable.Objects];
         FixupPageOffsets = [..fixupPageOffsets];
-        Pages = [..pagesTable.Pages];
         
         FixupRecords = [..expandedFixupRecords];
         ImportRecords = [..imports];
         // Load all memory pages offsets
         ObjectsOffsets = GetObjectsOffsets();
+        Resources = resourceManager.Resources;
         
         // after all I need Driver information
         if (LeHeader.e32_winresoff == 0)
@@ -141,7 +147,7 @@ public class LeDumpManager : UnsafeManager
         VxdResources = Fill<VxdResources>(reader);
         // Remember of it, because GetPhysicalOffset requires explicit
         // object# for given entry point
-        var objectNumber = 0;
+        ushort objectNumber = 0;
         // Now we get the Ordinal of "procedure" (hehe, I meant description block metadata)
         // And I'm going to accept challenge - find the address of DDB block by given ordinal
         long ExtractEntryOffset(Entry entry)
@@ -196,8 +202,8 @@ public class LeDumpManager : UnsafeManager
 
         return [..pages.Select(page => new ObjectPageOffsetPair(page.LongPageIndex, firstPageOffset + (page.LongPageIndex - 1) * pageSize))];
     }
-    
-    public long GetPhysicalOffset(int objectIndex, long rva)
+
+    internal long GetPhysicalOffset(ushort objectIndex, long rva)
     {
         if (objectIndex < 1 || objectIndex > Objects.Length)
         {
