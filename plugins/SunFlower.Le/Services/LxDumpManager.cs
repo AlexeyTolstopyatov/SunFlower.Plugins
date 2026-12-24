@@ -84,6 +84,7 @@ public class LxDumpManager : UnsafeManager
         
         var pageNumber = Objects[objectNumber - 1].PageMapIndex;
         var pageOffset = Pages[(int)pageNumber - 1].PageOffset;
+        
         return LxHeader.e32_datapage + (pageOffset << (int)LxHeader.e32_pageshift) + rva;
     }
 }

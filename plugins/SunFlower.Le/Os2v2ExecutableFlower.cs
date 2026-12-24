@@ -1,11 +1,4 @@
-﻿// CoffeeLake (C) 2026-*
-// 
-// The Os2v2ExecutableFlower.cs represents <what?>
-// 
-// @local_machine: atvlg
-// @creator: atolstopyatov2017@vk.com
-
-using Sunflower.Abstractions;
+﻿using Sunflower.Abstractions;
 using Sunflower.Le.Headers;
 using Sunflower.Le.Services;
 

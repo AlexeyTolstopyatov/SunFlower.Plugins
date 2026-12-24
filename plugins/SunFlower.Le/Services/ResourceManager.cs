@@ -61,7 +61,7 @@ public class ResourceManager : BinaryReaderExtension
         for (var i = 0; i < count; ++i)
         {
             var hdr = ReadType<ResourceHeader>(reader);
-            resources.Add(new Resource(hdr, foc(hdr.ObjectNumber, offset), _descriptors[hdr.Type]));
+            resources.Add(new Resource(hdr, foc(hdr.ObjectNumber, hdr.Offset), _descriptors[hdr.Type]));
         }
 
         Resources = resources.ToArray();
